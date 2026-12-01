@@ -72,6 +72,42 @@ function Install-TransportFanatic {
     & $venvPython -m pip install --quiet --disable-pip-version-check --upgrade pillow websockets
     if ($LASTEXITCODE -ne 0) { throw 'The Python packages could not be installed.' }
 
+    # Two easy ways back to the settings: a Start Menu entry, and a short command.
+    # Neither is needed for the wallpaper itself, so a failure here only warns.
+    $ways = @()
+    try {
+        $windowless = Join-Path $app 'venv\Scripts\pythonw.exe'
+        $entry = Join-Path ([Environment]::GetFolderPath('Programs')) 'TransportFanatic settings.lnk'
+        $link = (New-Object -ComObject WScript.Shell).CreateShortcut($entry)
+        $link.TargetPath = $windowless
+        $link.Arguments = "`"$script`" --settings"
+        $link.WorkingDirectory = $app
+        $link.Description = 'Choose the place, radius and update rates of the TransportFanatic wallpaper'
+        $link.Save()
+        $ways += 'open the Start Menu and type TransportFanatic'
+    } catch {
+        Write-Host "(The Start Menu entry could not be created: $_)" -ForegroundColor Yellow
+    }
+    try {
+        # The command file names the folder through %LOCALAPPDATA%, so it holds plain
+        # letters only whatever the user's name is, and no brackets for cmd to trip on.
+        $commands = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps'
+        if (Test-Path $commands) {
+            $lines = '@echo off',
+                     'set "TF=%LOCALAPPDATA%\TransportFanatic\app"',
+                     'if "%~1"=="" goto settings',
+                     '"%TF%\venv\Scripts\python.exe" "%TF%\transport_fanatic.py" %*',
+                     'exit /b %errorlevel%',
+                     ':settings',
+                     'start "" "%TF%\venv\Scripts\pythonw.exe" "%TF%\transport_fanatic.py" --settings'
+            Set-Content (Join-Path $commands 'transportfanatic.cmd') $lines -Encoding ascii
+            $ways += 'type  transportfanatic  in a new PowerShell window'
+        }
+    } catch {
+        Write-Host "(The transportfanatic command could not be created: $_)" -ForegroundColor Yellow
+    }
+    if (-not $ways) { $ways = @("run:  & `"$venvPython`" `"$script`" --settings") }
+
     Write-Host 'Installed.' -ForegroundColor Green
     if ($env:TRANSPORTFANATIC_NO_SETUP) { return }
 
@@ -79,8 +115,7 @@ function Install-TransportFanatic {
     & $venvPython $script --autostart on | Out-Null
     & $venvPython $script --settings
     Write-Host ''
-    Write-Host 'To change settings later, run:' -ForegroundColor Cyan
-    Write-Host "  & `"$venvPython`" `"$script`" --settings"
+    Write-Host ('To change settings later: ' + ($ways -join ', or ') + '.') -ForegroundColor Cyan
 }
 
 Install-TransportFanatic

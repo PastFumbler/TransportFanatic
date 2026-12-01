@@ -15,6 +15,10 @@ def offline(monkeypatch):
         raise OSError("offline in tests")
     monkeypatch.setattr(sw, "download", refuse)
     monkeypatch.setattr(sw.time, "sleep", lambda seconds: None)  # no waiting between retries
+    # Photo searches run on a background thread that would outlive the test (and
+    # this fixture), so no test may start one by accident.
+    monkeypatch.setattr(sw, "queue_photo_search", lambda key, ship, mmsi: None)
+    sw._photos.clear()
     sw.use_settings(sw.clean_settings({"latitude": 34.7, "longitude": 33.5}))
     yield
 
@@ -192,6 +196,268 @@ def test_planes_are_carried_along_their_course():
     after = sw.moved(plane, 60)  # 360 knots for a minute = 6 nautical miles east
     assert after["lat"] == pytest.approx(0.0, abs=1e-6)
     assert after["lon"] == pytest.approx(0.1, rel=0.01)
+
+
+# ------------------------------------------------------------ ship photos
+
+def page(title, text="", categories=(), where=None, thumb="https://example.invalid/photo.jpg"):
+    return {"title": title, "thumb": thumb, "text": title + " " + text,
+            "categories": list(categories), "where": where}
+
+
+def fake_commons(monkeypatch, answers):
+    """answers: {(how, search text): [pages]}; anything else finds nothing."""
+    asked = []
+
+    def pages(how, text, limit=10):
+        asked.append((how, text))
+        return answers.get((how, text), [])
+    monkeypatch.setattr(sw, "commons_pages", pages)
+    monkeypatch.setattr(sw, "wikidata_photo", lambda imo, mmsi: None)
+    monkeypatch.setattr(sw, "download", lambda url, timeout=25: b'{"query": {}}')  # no sub-categories
+    return asked
+
+
+CHICAGO = {"lat": 41.88, "lon": -87.62}
+
+
+def test_names_are_compared_without_dots_and_case():
+    assert sw.squash("H. Lee White") == sw.squash("H LEE WHITE") == "h lee white"
+    assert sw.says("Lake freighter H. Lee White -a.jpg", "h lee white")
+    assert not sw.says("The Sunday boat", "sun")  # whole words only
+    assert sw.photo_key({"imo": 7366362}, 366938770) == "7366362"
+    assert sw.photo_key({"imo": 0}, 367442380) == "m367442380"
+
+
+def test_a_local_boat_is_found_by_name_when_the_photo_names_the_place(monkeypatch):
+    sw.use_settings(sw.clean_settings({"place": "Chicago", "latitude": 41.88, "longitude": -87.62}))
+    fake_commons(monkeypatch, {("search", '"spirit of navy pier"'): [
+        page('File:Chicago in 2022 Bow of the "Spirit of Navy Pier" boat.jpg')]})
+    ship = dict(CHICAGO, name="SPIRIT OF NAVY PIER", imo=0)
+    assert sw.find_photo(ship, 367350360) == ("https://example.invalid/photo.jpg",
+                                              "Commons, by name and place")
+
+
+def test_a_namesake_somewhere_else_is_not_shown(monkeypatch):
+    """There is an Emerald Lady in Chicago and another in San Francisco."""
+    sw.use_settings(sw.clean_settings({"place": "Chicago", "latitude": 41.88, "longitude": -87.62}))
+    for where in (None, (37.80, -122.40)):  # photo with no position, then one taken in California
+        fake_commons(monkeypatch, {("search", '"emerald lady"'): [
+            page("File:Emerald Lady boat ride - San Francisco, CA.jpg", where=where)]})
+        assert sw.find_photo(dict(CHICAGO, name="EMERALD LADY", imo=0), 368156510) is None
+
+
+def test_a_photo_taken_nearby_counts_even_if_it_does_not_name_the_place(monkeypatch):
+    sw.use_settings(sw.clean_settings({"place": "", "latitude": 41.88, "longitude": -87.62}))
+    fake_commons(monkeypatch, {("search", '"linnea"'): [
+        page("File:June 2015 - 113.jpg", text="Tour boat Linnea on the river",
+             categories=["Linnea (boat, 1990)"], where=(41.89, -87.63))]})
+    assert sw.find_photo(dict(CHICAGO, name="LINNEA", imo=0), 367442380)[1] == "Commons, by name and place"
+
+
+def test_a_photo_that_names_the_place_but_was_taken_far_away_is_refused(monkeypatch):
+    sw.use_settings(sw.clean_settings({"place": "Chicago", "latitude": 41.88, "longitude": -87.62}))
+    fake_commons(monkeypatch, {("search", '"spirit of chicago"'): [
+        page("File:Spirit of Chicago boat.jpg", where=(25.77, -80.19))]})  # taken in Miami
+    assert sw.find_photo(dict(CHICAGO, name="SPIRIT OF CHICAGO", imo=0), 1) is None
+
+
+def test_a_photo_must_be_of_the_boat_not_merely_mention_its_name(monkeypatch):
+    """A boat called Manhattan must not get any harbour view of Manhattan."""
+    sw.use_settings(sw.clean_settings({"place": "New York", "latitude": 40.7, "longitude": -74.02}))
+    boat = {"lat": 40.70, "lon": -74.02, "name": "MANHATTAN", "imo": 0}
+    views = [page("File:Staten Island Ferry terminal.jpg", text="Lower Manhattan",
+                  categories=["Andrew J. Barberi (ship, 1981)", "New York Harbor"]),
+             page("File:View of Manhattan from Circle Line Sightseeing boat.jpg",
+                  where=(40.70, -74.02))]
+    fake_commons(monkeypatch, {("search", '"manhattan"'): views})
+    assert sw.find_photo(boat, 367000001) is None
+    views.append(page("File:Excursion boat.jpg", text="Manhattan at pier 83",
+                      categories=["Manhattan (ship, 2006)"], where=(40.76, -74.00)))
+    assert sw.find_photo(boat, 367000001)[1] == "Commons, by name and place"
+    # ... and a boat named after the very place being watched cannot be told apart at all
+    sw.use_settings(sw.clean_settings({"place": "Manhattan", "latitude": 40.7, "longitude": -74.02}))
+    assert sw.find_photo(boat, 367000001) is None
+
+
+def test_a_numbered_sister_ship_is_a_different_ship(monkeypatch):
+    sw.use_settings(sw.clean_settings({"place": "Piraeus", "latitude": 37.94, "longitude": 23.63}))
+    fake_commons(monkeypatch, {("search", '"blue star"'): [
+        page("File:Blue Star 2 arriving in Rhodes.jpg",
+             categories=["Blue Star 2 (ship, 2000) in Rhodes", "Ferries of Greece"])]})
+    ship = {"lat": 37.9, "lon": 23.6, "name": "BLUE STAR", "imo": 9241786}
+    assert sw.find_photo(ship, 240000001) is None
+
+
+def test_a_starfish_is_not_a_ship(monkeypatch):
+    sw.use_settings(sw.clean_settings({"place": "", "latitude": 34.7, "longitude": 33.5}))
+    fake_commons(monkeypatch, {("search", '"sea star"'): [
+        page("File:Ochre Sea Star.jpg", categories=["Alaska Maritime National Wildlife Refuge",
+                                                    "Asteroidea"])]})
+    assert sw.find_photo({"lat": 34.6, "lon": 33.4, "name": "SEA STAR", "imo": 9000001}, 1) is None
+
+
+def test_a_number_in_a_title_is_not_an_mmsi(monkeypatch):
+    sw.use_settings(sw.clean_settings({"place": "", "latitude": 34.7, "longitude": 33.5}))
+    boat = {"lat": 34.6, "lon": 33.4, "name": "", "imo": 0}
+    fake_commons(monkeypatch, {("search", '"367442380"'): [
+        page("File:Fishing boat (367442380).jpg")]})  # a photo site's own picture number
+    assert sw.find_photo(boat, 367442380) is None
+    fake_commons(monkeypatch, {("search", '"367442380"'): [
+        page("File:Tour boat.jpg", text="Linnea, MMSI 367442380, on the Chicago River")]})
+    assert sw.find_photo(boat, 367442380)[1] == "Commons, by MMSI number"
+
+
+def test_only_boat_photos_count(monkeypatch):
+    sw.use_settings(sw.clean_settings({"place": "Chicago", "latitude": 41.88, "longitude": -87.62}))
+    fake_commons(monkeypatch, {("search", '"linnea"'): [
+        page("File:Linnea restaurant, Chicago.jpg", where=(41.89, -87.63))]})
+    assert sw.find_photo(dict(CHICAGO, name="LINNEA", imo=0), 367442380) is None
+
+
+def test_a_sea_going_ship_is_found_by_a_distinctive_name_in_the_title(monkeypatch):
+    sw.use_settings(sw.clean_settings({"place": "Limassol", "latitude": 34.7, "longitude": 33.5}))
+    found = [page("File:MSC GISELLE (37328307875).jpg", categories=["Container ships"])]
+    fake_commons(monkeypatch, {("search", '"msc giselle"'): found})
+    ship = {"lat": 34.6, "lon": 33.4, "name": "MSC GISELLE", "imo": 9720196}
+    assert sw.find_photo(ship, 255806000)[1] == "Commons, by name in the title"
+    # ... but a one-word name is never enough, and neither is a boat without an IMO number
+    fake_commons(monkeypatch, {("search", '"admiral"'): [
+        page("File:Admiral ship.jpg", categories=["Container ships"])]})
+    assert sw.find_photo({"lat": 34.6, "lon": 33.4, "name": "ADMIRAL", "imo": 9421582}, 1) is None
+    fake_commons(monkeypatch, {("search", '"msc giselle"'): found})
+    assert sw.find_photo({"lat": 34.6, "lon": 33.4, "name": "MSC GISELLE", "imo": 0}, 1) is None
+
+
+def test_one_category_named_after_the_ship_is_used_but_namesakes_are_a_guess(monkeypatch):
+    sw.use_settings(sw.clean_settings({"place": "", "latitude": 34.7, "longitude": 33.5}))
+    one = {("categories", 'intitle:"athlos"'): [page("Category:Athlos (ship, 1998)", thumb=None)],
+           ("category", "Category:Athlos (ship, 1998)"): [page("File:Tanker at Paros.jpg")]}
+    fake_commons(monkeypatch, one)
+    assert sw.find_photo({"lat": 34.6, "lon": 33.4, "name": "ATHLOS", "imo": 0}, 248011000)[1] == "Commons, by name"
+    two = dict(one)
+    two[("categories", 'intitle:"athlos"')] = [page("Category:Athlos (ship, 1998)", thumb=None),
+                                               page("Category:Athlos (ship, 1972)", thumb=None)]
+    fake_commons(monkeypatch, two)
+    assert sw.find_photo({"lat": 34.6, "lon": 33.4, "name": "ATHLOS", "imo": 0}, 248011000) is None
+    # a local boat's only namesake, photographed nowhere near: not the same boat
+    far = dict(one)
+    far[("category", "Category:Athlos (ship, 1998)")] = [
+        page("File:Tanker at Ancona.jpg", where=(43.6, 13.5)), page("File:Tanker again.jpg")]
+    fake_commons(monkeypatch, far)
+    assert sw.find_photo({"lat": 34.6, "lon": 33.4, "name": "ATHLOS", "imo": 0}, 248011000) is None
+    assert sw.find_photo({"lat": 34.6, "lon": 33.4, "name": "ATHLOS", "imo": 9000002}, 1)[1] == "Commons, by name"
+
+
+def test_the_imo_number_is_tried_first_and_wikidata_next(monkeypatch):
+    sw.use_settings(sw.clean_settings({"latitude": 34.7, "longitude": 33.5}))
+    asked = fake_commons(monkeypatch, {("category", "Category:IMO 9246102"): [page("File:Lirica.jpg")]})
+    ship = {"lat": 34.6, "lon": 33.4, "name": "MSC LIRICA", "imo": 9246102}
+    assert sw.find_photo(ship, 1) == ("https://example.invalid/photo.jpg", "Commons, by IMO number")
+    assert asked == [("category", "Category:IMO 9246102")]
+    monkeypatch.setattr(sw, "download", lambda url, timeout=25: b'{"query": {}}')
+    fake_commons(monkeypatch, {})
+    monkeypatch.setattr(sw, "wikidata_photo", lambda imo, mmsi: "https://example.invalid/wd.jpg")
+    assert sw.find_photo(ship, 1) == ("https://example.invalid/wd.jpg", "Wikidata")
+
+
+def test_wikidata_trusts_the_mmsi_number_only_for_boats_without_an_imo_number(monkeypatch):
+    queries = []
+
+    def answer(url, timeout=25):
+        queries.append(sw.urllib.parse.unquote(url))
+        return sw.json.dumps({"results": {"bindings": [{"image": {"value":
+            "http://commons.wikimedia.org/wiki/Special:FilePath/Ship.jpg"}}]}}).encode()
+    monkeypatch.setattr(sw, "download", answer)
+    assert sw.wikidata_photo(9607629, 256516000) == \
+        "https://commons.wikimedia.org/wiki/Special:FilePath/Ship.jpg?width=330"
+    assert 'P458 "9607629"' in queries[-1] and "P587" not in queries[-1]
+    sw.wikidata_photo(0, 367442380)
+    assert 'P587 "367442380"' in queries[-1] and "P458" not in queries[-1]
+
+
+def test_vesselfinder_is_asked_only_when_switched_on_and_works_without_an_imo_number(monkeypatch):
+    html = (b'<img src="https://static.vesselfinder.net/ship-photo/'
+            b'0-367442380-d6bee5d2caef920bc81a70e60466c6e2/1">')
+    asked = []
+    fake_commons(monkeypatch, {})
+    monkeypatch.setattr(sw, "download", lambda url, timeout=25: asked.append(url) or html)
+    boat = dict(CHICAGO, name="LINNEA", imo=0)
+    sw.use_settings(sw.clean_settings({"latitude": 41.88, "longitude": -87.62}))
+    assert sw.find_photo(boat, 367442380) is None and not asked
+    sw.use_settings(sw.clean_settings({"latitude": 41.88, "longitude": -87.62,
+                                       "use_vesselfinder": True}))
+    assert sw.find_photo(boat, 367442380)[1] == "VesselFinder"
+    assert asked == ["https://www.vesselfinder.com/vessels/details/367442380"]
+    assert sw.vesselfinder_photos(9999999) == []  # a photo of some other ship on the page
+    both = (b'<img src="https://static.vesselfinder.net/ship-photo/9366362-311000111-abc/1">'
+            b'<img src="https://static.vesselfinder.net/ship-photo/7366362-366938770-4d73/1">')
+    monkeypatch.setattr(sw, "download", lambda url, timeout=25: both)
+    assert sw.vesselfinder_photos(7366362) == [
+        "https://static.vesselfinder.net/ship-photo/7366362-366938770-4d73/1"]
+    assert sw.vesselfinder_photos(366362) == []  # digits inside another ship's number
+
+
+def test_switching_vesselfinder_on_gives_photo_less_ships_another_chance(monkeypatch, tmp_path):
+    monkeypatch.setattr(sw, "PHOTO_DIR", tmp_path)
+    monkeypatch.setattr(sw, "VESSELFINDER_PAUSED", [0.0])
+    fake_commons(monkeypatch, {})
+    boat = dict(CHICAGO, name="LINNEA", imo=0)
+    sw.use_settings(sw.clean_settings({"latitude": 41.88, "longitude": -87.62}))
+    assert sw.fetch_photo("m367442380", boat, 367442380) is False
+    miss = tmp_path / "m367442380.miss2"
+    assert sw.miss_stands(miss)  # nothing found: not asked again for two weeks ...
+    sw.use_settings(sw.clean_settings({"latitude": 41.88, "longitude": -87.62,
+                                       "use_vesselfinder": True}))
+    assert not sw.miss_stands(miss)  # ... unless there is now a new source to ask
+    assert sw.fetch_photo("m367442380", boat, 367442380) is False  # it has none either
+    assert sw.miss_stands(miss)
+
+
+def test_a_source_that_could_not_be_asked_is_not_recorded_as_no_photo(monkeypatch, tmp_path):
+    monkeypatch.setattr(sw, "PHOTO_DIR", tmp_path)
+    monkeypatch.setattr(sw, "VESSELFINDER_PAUSED", [0.0])
+    fake_commons(monkeypatch, {})
+
+    def down(imo, mmsi):
+        raise OSError("Wikidata is down")
+    monkeypatch.setattr(sw, "wikidata_photo", down)
+    sw.use_settings(sw.clean_settings({"latitude": 41.88, "longitude": -87.62}))
+    boat = dict(CHICAGO, name="LINNEA", imo=0)
+    assert sw.fetch_photo("m367442380", boat, 367442380) is None  # try again later
+    assert not (tmp_path / "m367442380.miss2").exists()
+
+
+def test_a_refusal_from_vesselfinder_pauses_it_without_repeating_the_free_searches(monkeypatch, tmp_path):
+    monkeypatch.setattr(sw, "PHOTO_DIR", tmp_path)
+    monkeypatch.setattr(sw, "VESSELFINDER_PAUSED", [0.0])
+    fake_commons(monkeypatch, {})
+
+    def refuse(number):
+        raise sw.urllib.error.HTTPError("u", 403, "Forbidden", None, None)
+    monkeypatch.setattr(sw, "vesselfinder_photos", refuse)
+    sw.use_settings(sw.clean_settings({"latitude": 41.88, "longitude": -87.62,
+                                       "use_vesselfinder": True}))
+    boat = dict(CHICAGO, name="LINNEA", imo=0)
+    assert sw.fetch_photo("m367442380", boat, 367442380) is False
+    assert not sw.vesselfinder_wanted()                    # left alone for a while
+    assert sw.miss_stands(tmp_path / "m367442380.miss2")   # and the free searches are not redone
+
+
+def test_the_wallpaper_never_waits_for_a_photo_search(monkeypatch, tmp_path):
+    """On the live wallpaper a missing photo is queued; only a one-off picture searches on the spot."""
+    queued, searched = [], []
+    monkeypatch.setattr(sw, "PHOTO_DIR", tmp_path)
+    monkeypatch.setattr(sw, "queue_photo_search", lambda key, ship, mmsi: queued.append(key))
+    monkeypatch.setattr(sw, "fetch_photo", lambda key, ship, mmsi: searched.append(key) or False)
+    ship = dict(CHICAGO, name="LINNEA", imo=0)
+    assert sw.photo_for(ship, 367442380, 150, 100) is None
+    assert queued == ["m367442380"] and not searched
+    assert sw.photo_for(ship, 367442380, 150, 100, [1]) is None
+    assert searched == ["m367442380"]
+    Image.new("RGB", (330, 200), (9, 9, 9)).save(tmp_path / "m367442380.jpg")
+    sw._photos.clear()
+    assert sw.photo_for(ship, 367442380, 150, 100).size == (150, 100)
 
 
 # ------------------------------------------------- the feeds, side by side

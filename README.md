@@ -23,7 +23,7 @@ Free, open source, for Windows and macOS. No account needed except a free AIS ke
   - navigational status (under way, at anchor, moored, constrained by draught, …), speed in knots and compass heading
   - destination, decoded from the crew's UN/LOCODE entry (`EGPSD>CY LMS` becomes "Limassol, Cyprus"), and ETA
   - IMO number and call sign
-  - a photo, looked up by IMO number on Wikimedia Commons
+  - a photo, searched for on Wikimedia Commons and Wikidata by IMO number, MMSI number and name. Small boats without an IMO number are found too, when a photo names them and was taken nearby or names the place you are watching, so a namesake on another continent is not shown
 - Ships are remembered between restarts, and dropped after 20 minutes of silence.
 
 ### Aircraft (live ADS-B)
@@ -106,6 +106,8 @@ Without a key you still get the chart and the aircraft.
 
 ![The settings window](screenshots/settings-window.png)
 
+**To open the settings again later:** on Windows, open the Start Menu and type **TransportFanatic**, or type `transportfanatic` in PowerShell. On macOS, double-click **TransportFanatic Settings** in the Applications folder inside your home folder.
+
 Type a place, press **Find**, choose a radius, press **Save and start**. A running wallpaper picks up any change within a few seconds; a new place takes a minute to download its map, which is then kept.
 
 Everything is stored in `settings.json` (run `--status` to see where), which you can also edit by hand:
@@ -130,8 +132,8 @@ Everything is stored in `settings.json` (run `--status` to see where), which you
 | `chart_depth_contours` | `true` | Depth contour lines |
 | `chart_seamarks` | `true` | Buoys, lights, harbour symbols |
 | `biggest_list` | `5` | How many of the largest ships to list, 0–8 |
-| `ship_photos` | `true` | Look up a photo for listed ships |
-| `use_vesselfinder` | `false` | Also try vesselfinder.com for photos. Those are copyrighted: private desktops only |
+| `ship_photos` | `true` | Look up a photo for listed ships. Searches run in the background and never hold up the picture |
+| `use_vesselfinder` | `false` | Also try vesselfinder.com when the free sources have nothing. It has a photo of most ships and small boats (about nine in ten in testing, against one in three without it), but those photos are copyrighted: for your own desktop only, never for screenshots you publish |
 | `forget_after_minutes` | `20` | Drop a ship after this much silence |
 | `trail_points` | `30` | Length of the track line behind each coloured ship |
 | `pause_drawing_on_battery` | `false` | Only redraw while plugged in |
@@ -139,7 +141,7 @@ Everything is stored in `settings.json` (run `--status` to see where), which you
 
 ## Commands
 
-The installer prints the full command for your computer. In short:
+On Windows the installer adds a `transportfanatic` command: on its own it opens the settings, and it takes the options below (`transportfanatic --status`). Anywhere else, run the script with the Python the installer set up; it prints the full command for your computer. In short:
 
 ```
 transport_fanatic.py --settings     open the settings window, then start
@@ -159,7 +161,7 @@ transport_fanatic.py --preview 120 --place "Strait of Gibraltar" --radius-km 30 
 - **Types are coarse.** AIS only says "cargo", so a container ship and a bulk carrier look the same; a cruise ship and a ferry are both "passenger".
 - **It is light.** One small Python process. The map is downloaded once per place and kept. On battery, aircraft update less often by themselves.
 - **macOS** sets the picture on every screen for the Space you are in. Aircraft move every 15 seconds by default there, because macOS fades between wallpapers.
-- **Privacy.** No analytics, no account. The program talks only to the services listed under Credits: the map area you chose goes to the map, chart, ship and aircraft services; the IMO numbers of the listed ships go to Wikimedia Commons to find photos (turn `ship_photos` off to skip this); flight numbers go to adsbdb for destinations; the place name you search for goes to OpenStreetMap; your AIS key goes to AISStream. Each of them sees your IP address.
+- **Privacy.** No analytics, no account. The program talks only to the services listed under Credits: the map area you chose goes to the map, chart, ship and aircraft services; the IMO number, MMSI number and name of each listed ship go to Wikimedia Commons and Wikidata to find photos, and to vesselfinder.com as well if you switch `use_vesselfinder` on (turn `ship_photos` off to skip all of this); flight numbers go to adsbdb for destinations; the place name you search for goes to OpenStreetMap; your AIS key goes to AISStream. Each of them sees your IP address.
 - **The date line.** A view that crosses 180° longitude (Fiji, the Aleutians) shows ships and aircraft on one side of the line only.
 
 ## Uninstall
@@ -171,6 +173,8 @@ $app = "$env:LOCALAPPDATA\TransportFanatic"
 & "$app\app\venv\Scripts\python.exe" "$app\app\transport_fanatic.py" --stop
 & "$app\app\venv\Scripts\python.exe" "$app\app\transport_fanatic.py" --autostart off
 Remove-Item $app -Recurse
+Remove-Item "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\TransportFanatic settings.lnk"
+Remove-Item "$env:LOCALAPPDATA\Microsoft\WindowsApps\transportfanatic.cmd"
 ```
 
 macOS (Terminal):
@@ -179,7 +183,7 @@ macOS (Terminal):
 APP="$HOME/Library/Application Support/TransportFanatic"
 "$APP/app/venv/bin/python" "$APP/app/transport_fanatic.py" --stop
 "$APP/app/venv/bin/python" "$APP/app/transport_fanatic.py" --autostart off
-rm -rf "$APP"
+rm -rf "$APP" "$HOME/Applications/TransportFanatic Settings.command"
 ```
 
 Then choose any wallpaper you like in your system settings.
@@ -194,7 +198,7 @@ Look at `log.txt` in the data folder (`--status` shows where). The usual causes:
 
 ## Credits
 
-Map © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, SRTM; map style © [OpenTopoMap](https://opentopomap.org) (CC-BY-SA). Charts: NOAA Office of Coast Survey; EMODnet Bathymetry Consortium; GEBCO Compilation Group; [OpenSeaMap](https://www.openseamap.org) contributors. Ships: [aisstream.io](https://aisstream.io). Aircraft: [adsb.lol](https://adsb.lol) (ODbL) and [adsbdb.com](https://www.adsbdb.com). Port names: UN/LOCODE. Flags: [flagcdn.com](https://flagcdn.com).
+Map © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, SRTM; map style © [OpenTopoMap](https://opentopomap.org) (CC-BY-SA). Charts: NOAA Office of Coast Survey; EMODnet Bathymetry Consortium; GEBCO Compilation Group; [OpenSeaMap](https://www.openseamap.org) contributors. Ships: [aisstream.io](https://aisstream.io). Aircraft: [adsb.lol](https://adsb.lol) (ODbL) and [adsbdb.com](https://www.adsbdb.com). Ship photos: [Wikimedia Commons](https://commons.wikimedia.org) and [Wikidata](https://www.wikidata.org); optionally [VesselFinder](https://www.vesselfinder.com). Port names: UN/LOCODE. Flags: [flagcdn.com](https://flagcdn.com).
 
 The screenshots and GIFs on this page contain map, chart and photo material from those sources, which stays under its own terms and is not covered by this project's licence. The ship photos in them are from [Wikimedia Commons](https://commons.wikimedia.org), cropped to fit:
 
@@ -210,7 +214,7 @@ The screenshots and GIFs on this page contain map, chart and photo material from
 | Stena Hollandica | [Breakfast on the Stena Hollandica](https://commons.wikimedia.org/wiki/File:Breakfast_on_the_Stena_Hollandica_(11355376793).jpg) | Clay Gilliland | [CC BY-SA 2.0](https://creativecommons.org/licenses/by-sa/2.0/) |
 | Queen Victoria | [Cunard Queen Victoria in Lahaina, Hawaii](https://commons.wikimedia.org/wiki/File:2016-02-13_Cunard_Queen_Victoria_in_Lahaina_Hawaii.jpg) | Gary Bembridge | [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) |
 
-The program finds a photo by the ship's IMO number, so now and then the picture shows the ship under an earlier name, or sharing the frame with another.
+The program finds photos by IMO number first, then by MMSI number and by name, so now and then the picture shows the ship under an earlier name, or sharing the frame with another. A name match is only accepted with supporting evidence (the photo is filed under that vessel, was taken nearby, or names the place you are watching); when in doubt it shows no photo rather than a namesake.
 
 Please be gentle with these free services: the defaults already are.
 

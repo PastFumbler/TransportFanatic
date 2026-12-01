@@ -1089,88 +1089,370 @@ def draw_planes(layer, view, planes, scale):
 
 
 # ------------------------------------------------------------------ photos
+#
+# Where a ship's photo is looked for, in this order, stopping at the first hit:
+#   1. Wikimedia Commons, filed under the ship's IMO number
+#   2. Wikimedia Commons, any photo whose text mentions the IMO number
+#   3. Wikidata, the ship's entry found by IMO or MMSI number
+#   4. Wikimedia Commons, any boat photo whose text mentions the MMSI number
+#   5. Wikimedia Commons, a boat photo naming the ship that was taken near where
+#      the ship is now (so a namesake on another continent is not shown)
+#   6. Wikimedia Commons, the one category named after the ship, "Name (ship, 1974)"
+#   7. vesselfinder.com, only if switched on in the settings
+# Small boats without an IMO number are found by 3 to 7.
 
-_photos = {}
+_photos = {}                    # (key, width, height) -> picture or None, for this run
+_photo_queue = []               # ships waiting for a background search
+_photo_busy = set()             # keys waiting or being searched
+_photo_retry = {}               # key -> when a failed search may be tried again
+_photo_lock = threading.Lock()
+_photo_worker = [None]
+PHOTO_NEWS = threading.Event()  # set when a background search has found a photo
+WIKIDATA_URL = "https://query.wikidata.org/sparql?format=json&query="
+PHOTO_NEAR_KM = 300             # how near a photo must have been taken to count as "here"
+BOAT_WORDS = re.compile(
+    r"ship|boat|vessel|ferr(?:y|ies)|yacht|\btugs?\b|barge|freighter|tanker|cruise|schooner"
+    r"|steamer|trawler|watercraft|water transport|maritime|\bIMO\b|harbou?r|\bport of\b"
+    r"|\bmarina\b|\bdock", re.I)
+SHIP_CATEGORY = re.compile(
+    r"^Category:(.+?) \((?:ship|boat|ferry|tugboat|tug|yacht|schooner|barge|tanker|icebreaker"
+    r"|cruise ship|paddle steamer)[^)]*\)$", re.I)
 
 
-def vesselfinder_photos(imo):
-    """Photo address from the ship's public page on vesselfinder.com, if it has one.
+PLACE_FILLERS = {"port", "harbor", "harbour", "coast", "north", "south", "east", "west",
+                 "strait", "straits", "channel", "island", "islands", "lake", "city", "river",
+                 "saint", "cape", "gulf", "great", "upon", "county"}
 
-    These photos belong to their photographers; this is for a private desktop only.
-    One page is requested per ship, and the result is kept, so it is asked once.
-    """
-    page = download(f"https://www.vesselfinder.com/vessels/details/{imo}", timeout=15)
-    found = re.search(r"https://static\.vesselfinder\.net/ship-photo/%d-[\w-]+/\d" % imo,
-                      page.decode("utf-8", "replace"))
-    return [found.group(0)] if found else []
+
+# Words that file a photo as a vessel when they appear in its categories.
+VESSEL_WORDS = re.compile(
+    r"\b(?:\w*ships?|\w*boats?|vessels?|ferry|ferries|yachts?|tugs?|barges?|freighters?"
+    r"|tankers?|schooners?|steamers?|trawlers?|watercraft|IMO)\b", re.I)
+# A category that names one vessel: "Blue Star 2 (ship, 2000)", also with more after it.
+VESSEL_CATEGORY = re.compile(
+    r"^(.+?) \((?:ship|boat|ferry|tugboat|tug|yacht|schooner|barge|tanker|icebreaker"
+    r"|cruise ship|paddle steamer)[^)]*\)", re.I)
+
+
+def vessels_of(page):
+    """The vessels a photo is filed under, by name: ["blue star 2"]."""
+    found = (VESSEL_CATEGORY.match(category) for category in page["categories"])
+    return [squash(match.group(1)) for match in found if match]
+
+
+def squash(text):
+    """Lower case, letters and digits only: "H. Lee White" and "H LEE WHITE" both
+    become "h lee white"."""
+    return re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
+
+
+def says(text, name):
+    """Does the text contain the name as whole words?"""
+    return bool(name) and f" {name} " in f" {squash(text)} "
+
+
+def km_between(a, b):
+    """Distance between two (latitude, longitude) points."""
+    lat1, lon1, lat2, lon2 = map(math.radians, (a[0], a[1], b[0], b[1]))
+    h = (math.sin((lat2 - lat1) / 2) ** 2
+         + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2)
+    return 12742 * math.asin(math.sqrt(h))
+
+
+def photo_key(ship, mmsi):
+    """What a ship's photo is filed under: its IMO number, or "m" + MMSI without one."""
+    imo = ship.get("imo") or 0
+    return str(imo) if 1000000 <= imo <= 9999999 else f"m{mmsi}"
+
+
+def commons_pages(how, text, limit=10):
+    """Photos on Wikimedia Commons, best match first, each with what is needed to
+    judge it: {"title", "thumb", "text", "categories", "where"}.
+
+    how is "category" (files filed directly in that category), "search" (files
+    whose title or description match) or "categories" (categories whose name matches)."""
+    asking = {"category": f"&generator=categorymembers&gcmtype=file&gcmlimit={limit}&gcmtitle=",
+              "search": f"&generator=search&gsrnamespace=6&gsrlimit={limit}&gsrsearch=",
+              "categories": f"&generator=search&gsrnamespace=14&gsrlimit={limit}&gsrsearch="}[how]
+    reply = json.loads(download(
+        COMMONS_API + "&prop=imageinfo%7Ccoordinates%7Ccategories&iiprop=url%7Cmime%7Cextmetadata"
+        "&iiextmetadatafilter=ImageDescription%7CObjectName&iiurlwidth=330&cllimit=max"
+        "&colimit=max&coprimary=primary" + asking + urllib.parse.quote(text), timeout=15))
+    pages = []
+    listed = reply.get("query", {}).get("pages", {}).values()
+    for page in sorted(listed, key=lambda page: page.get("index", 0)):
+        info = (page.get("imageinfo") or [{}])[0]
+        about = info.get("extmetadata") or {}
+        words = " ".join(re.sub(r"<[^>]+>", " ", str((about.get(part) or {}).get("value", "")))
+                         for part in ("ObjectName", "ImageDescription"))
+        spot = (page.get("coordinates") or [{}])[0]
+        pages.append({
+            "title": page.get("title", ""),
+            "thumb": info.get("thumburl") if info.get("mime") in ("image/jpeg", "image/png") else None,
+            "text": page.get("title", "") + " " + words,
+            "categories": [entry.get("title", "")[9:] for entry in page.get("categories", [])],
+            "where": (spot["lat"], spot["lon"]) if "lat" in spot and "lon" in spot else None})
+    return pages
 
 
 def commons_photos(title, search=False):
     """Thumbnail addresses of photos on Wikimedia Commons: those filed directly in
     one category, or (search=True) those whose description contains the text."""
-    how = ("&generator=search&gsrnamespace=6&gsrlimit=5&gsrsearch=" if search else
-           "&generator=categorymembers&gcmtype=file&gcmlimit=10&gcmtitle=")
-    reply = json.loads(download(
-        COMMONS_API + "&prop=imageinfo&iiprop=url%7Cmime&iiurlwidth=330" + how
-        + urllib.parse.quote(title), timeout=15))
-    pages = reply.get("query", {}).get("pages", {})
-    return [info["thumburl"] for page in pages.values()
-            for info in page.get("imageinfo", [])[:1]
-            if info.get("mime") in ("image/jpeg", "image/png") and info.get("thumburl")]
+    return [page["thumb"] for page in commons_pages("search" if search else "category", title)
+            if page["thumb"]]
 
 
-def photo_for(imo, width, height, budget):
-    """Thumbnail of the ship from Wikimedia Commons, or None if there is none.
+def boaty(page):
+    """Is this photo about a boat, going by its title, description and categories?"""
+    return bool(BOAT_WORDS.search(page["text"] + " " + " ".join(page["categories"])))
 
-    Found photos are kept on disk for good. A ship with no photo is not asked
-    about again for two weeks. `budget` limits new lookups per redraw.
+
+def wikidata_photo(imo, mmsi):
+    """The picture on the ship's Wikidata entry, found by IMO or MMSI number."""
+    # The IMO number stays with a hull for life. An MMSI number is handed on when a
+    # ship changes flag, so it is only trusted for a boat that has no IMO number.
+    by = f'wdt:P458 "{int(imo)}"' if imo else f'wdt:P587 "{int(mmsi)}"'
+    query = "SELECT ?image WHERE { ?ship " + by + " . ?ship wdt:P18 ?image } LIMIT 1"
+    reply = json.loads(download(WIKIDATA_URL + urllib.parse.quote(query), timeout=20))
+    for row in reply.get("results", {}).get("bindings", []):
+        address = row.get("image", {}).get("value", "")
+        if "Special:FilePath/" in address:
+            return address.replace("http://", "https://", 1) + "?width=330"
+    return None
+
+
+def vesselfinder_photos(number):
+    """Photo address from the ship's public page on vesselfinder.com, if it has one.
+    number is the ship's IMO number, or its MMSI number for a boat without one.
+
+    These photos belong to their photographers; this is for a private desktop only.
+    One page is requested per ship, and the result is kept, so it is asked once.
     """
-    if not CFG["ship_photos"] or not imo or not 1000000 <= imo <= 9999999:
-        return None
-    key = (imo, width, height)
-    if key in _photos:
-        return _photos[key]
-    path, miss = PHOTO_DIR / f"{imo}.jpg", PHOTO_DIR / f"{imo}.miss"
     try:
-        if not path.exists():
-            if miss.exists() and time.time() - miss.stat().st_mtime < 14 * 86400:
-                _photos[key] = None
-                return None
-            if budget[0] <= 0:
-                return None  # try again on a later redraw
-            budget[0] -= 1
-            top = f"Category:IMO {imo}"
-            thumbs = commons_photos(top)
-            if not thumbs:
-                listing = json.loads(download(
-                    COMMONS_API + "&list=categorymembers&cmtype=subcat&cmlimit=5&cmtitle="
-                    + urllib.parse.quote(top), timeout=10))
-                for sub in listing.get("query", {}).get("categorymembers", []):
-                    thumbs = commons_photos(sub["title"])
-                    if thumbs:
-                        break
-            if not thumbs:  # photos that mention the number but are not filed under it
-                thumbs = commons_photos(f'"IMO {imo}"', search=True)
-            if not thumbs and CFG["use_vesselfinder"]:
-                try:
-                    thumbs = vesselfinder_photos(imo)
-                except Exception as error:  # refused or busy: leave it until the next start
-                    log(f"vesselfinder lookup for IMO {imo} failed: {error!r}")
-                    _photos[key] = None
-                    return None
-            if not thumbs:
-                log(f"no photo found for IMO {imo}")
-                miss.touch()
-                _photos[key] = None
-                return None
-            data = download(thumbs[0], timeout=15)
-            Image.open(io.BytesIO(data)).verify()
-            path.write_bytes(data)
-        photo = ImageOps.fit(Image.open(path).convert("RGB"), (width, height), Image.LANCZOS)
-    except Exception as error:  # offline or the site is busy: try again later
-        log(f"photo for IMO {imo} failed: {error!r}")
+        page = download(f"https://www.vesselfinder.com/vessels/details/{number}", timeout=15)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:  # a ship they do not list: no photo, not a fault
+            return []
+        raise
+    found = re.search(r"https://static\.vesselfinder\.net/ship-photo/(?:\d+-)?%d(?:-\d+)?-\w+/\d"
+                      % number, page.decode("utf-8", "replace"))
+    return [found.group(0)] if found else []
+
+
+def find_photo(ship, mmsi):
+    """(address of a photo of this ship, which source had it), or None if none has one.
+    Raises if a source could not be reached, so the search is tried again later."""
+    imo = ship.get("imo") or 0
+    imo = imo if 1000000 <= imo <= 9999999 else 0
+    name = squash(ship.get("name"))
+
+    if imo:  # 1 and 2
+        top = f"Category:IMO {imo}"
+        thumbs = commons_photos(top)
+        if not thumbs:
+            listing = json.loads(download(
+                COMMONS_API + "&list=categorymembers&cmtype=subcat&cmlimit=5&cmtitle="
+                + urllib.parse.quote(top), timeout=10))
+            for sub in listing.get("query", {}).get("categorymembers", []):
+                thumbs = commons_photos(sub["title"])
+                if thumbs:
+                    break
+        if not thumbs:  # photos that mention the number but are not filed under it
+            thumbs = commons_photos(f'"IMO {imo}"', search=True)
+        if thumbs:
+            return thumbs[0], "Commons, by IMO number"
+
+    unasked = False
+    try:  # 3
+        found = wikidata_photo(imo, mmsi)
+        if found:
+            return found, "Wikidata"
+    except Exception as error:  # Wikidata being busy must not stop the other sources
+        log(f"wikidata lookup for {ship.get('name') or mmsi} failed: {error!r}")
+        unasked = True
+
+    for page in commons_pages("search", f'"{int(mmsi)}"'):  # 4
+        # the number must be given as an MMSI in the description; in a title it is
+        # as likely to be a photo-sharing site's own picture number
+        about = page["text"][len(page["title"]):]
+        if (page["thumb"] and boaty(page) and says(about, str(int(mmsi)))
+                and says(about, "mmsi")):
+            return page["thumb"], "Commons, by MMSI number"
+
+    if len(name) >= 4 and not name.isdigit():
+        here = (ship["lat"], ship["lon"]) if "lat" in ship and "lon" in ship else None
+        several = " " in name
+        # A photo filed under another vessel's name ("Blue Star 2 (ship, 2000)" when
+        # looking for "Blue Star") is that other vessel, whatever its text says.
+        pages = [page for page in commons_pages("search", f'"{name}"', limit=20)
+                 if page["thumb"] and boaty(page) and says(page["text"], name)
+                 and (not vessels_of(page) or name in vessels_of(page))]
+        # 5: the name alone is not enough, because boats share names ("Emerald Lady"
+        # sails in Chicago and in San Francisco). The photo must also belong here:
+        # taken nearby, or naming the place being watched. And it must be OF the
+        # boat, not merely mention the word: a boat called Manhattan must not get
+        # any harbour view of Manhattan. So the photo is filed under the boat's
+        # name, or (for a name of several words) carries it in its own title.
+        places = [word for word in squash(CFG["place"]).split()
+                  if len(word) >= 4 and word not in PLACE_FILLERS]
+        if not says(CFG["place"], name):  # a boat named after the place itself: no telling
+            for page in pages:
+                title = page["title"].rsplit(".", 1)[0]
+                if not (name in vessels_of(page) or (several and says(title, name))):
+                    continue
+                near = here and page["where"] and km_between(here, page["where"]) <= PHOTO_NEAR_KM
+                far = here and page["where"] and not near
+                local = any(says(page["text"] + " " + " ".join(page["categories"]), word)
+                            for word in places)
+                if near or (local and not far):
+                    return page["thumb"], "Commons, by name and place"
+        # A sea-going ship (one with an IMO number) with a name of several words in
+        # the photo's own title is telling enough without a place: "MSC Giselle".
+        # One word ("Sun", "Love") never is, nor is a local boat's name. The photo
+        # must be filed as a vessel, or "Sea Star" gets a starfish.
+        if imo and len(name) >= 8 and several:
+            for page in pages:
+                if (says(page["title"].rsplit(".", 1)[0], name)
+                        and VESSEL_WORDS.search(" ".join(page["categories"]))):
+                    return page["thumb"], "Commons, by name in the title"
+        # 6: exactly one "Name (ship, year)" category, or it is a guess between namesakes
+        named = [page["title"] for page in commons_pages("categories", f'intitle:"{name}"', limit=50)
+                 if SHIP_CATEGORY.match(page["title"])
+                 and squash(SHIP_CATEGORY.match(page["title"]).group(1)) == name]
+        if len(named) == 1:
+            filed = [page for page in commons_pages("category", named[0]) if page["thumb"]]
+            spots = [page["where"] for page in filed if page["where"]]
+            # a local boat whose namesake's photos were all taken far away is not it
+            elsewhere = (not imo and here and spots and
+                         all(km_between(here, spot) > PHOTO_NEAR_KM for spot in spots))
+            if filed and not elsewhere:
+                return filed[0]["thumb"], "Commons, by name"
+
+    if vesselfinder_wanted():  # 7
+        try:
+            thumbs = vesselfinder_photos(imo or int(mmsi))
+        except Exception as error:  # refused or busy: leave them alone for a good while
+            log(f"vesselfinder lookup for {ship.get('name') or mmsi} failed, "
+                f"not asking them again for six hours: {error!r}")
+            VESSELFINDER_PAUSED[0] = time.time() + 6 * 3600
+            thumbs = []
+        if thumbs:
+            return thumbs[0], "VesselFinder"
+    if unasked:  # not a real "no": ask again when Wikidata is back
+        raise OSError("Wikidata could not be asked")
+    return None
+
+
+VESSELFINDER_PAUSED = [0.0]  # until when vesselfinder.com is left alone after refusing
+
+
+def vesselfinder_wanted():
+    return CFG["use_vesselfinder"] and time.time() >= VESSELFINDER_PAUSED[0]
+
+
+def miss_stands(miss):
+    """Is this "no photo anywhere" note still good? For two weeks, unless it was
+    written without asking VesselFinder and VesselFinder may be asked now."""
+    try:
+        if time.time() - miss.stat().st_mtime >= 14 * 86400:
+            return False
+        return not (vesselfinder_wanted() and miss.read_text("utf-8").strip() != "all")
+    except OSError:
+        return False
+
+
+def fetch_photo(key, ship, mmsi):
+    """Search every source and keep what is found. True = found, False = no source
+    has one (not asked again for two weeks), None = could not ask, try later."""
+    path, miss = PHOTO_DIR / f"{key}.jpg", PHOTO_DIR / f"{key}.miss2"
+    try:
+        with_vesselfinder = vesselfinder_wanted()
+        found = find_photo(ship, mmsi)
+        if not found:
+            log(f"no photo found for {ship.get('name') or 'MMSI ' + str(mmsi)} ({key})")
+            # the note says which sources were asked, so that switching VesselFinder
+            # on later gives these ships another chance at once
+            miss.write_text("all" if with_vesselfinder and vesselfinder_wanted() else "free",
+                            "utf-8")
+            return False
+        address, source = found
+        log(f"photo for {ship.get('name') or key} found: {source}")
+        data = download(address, timeout=15)
+        Image.open(io.BytesIO(data)).verify()
+        spare = path.with_suffix(f".{threading.get_ident()}.tmp")
+        spare.write_bytes(data)
+        os.replace(spare, path)
+        return True
+    except Exception as error:  # offline or a site is busy
+        log(f"photo search for {ship.get('name') or key} failed, will try later: {error!r}")
         return None
-    _photos[key] = photo
+
+
+def _photo_work():
+    """Background searcher: one ship at a time, with a pause between, so the
+    photo sites are asked gently and the drawing never waits for them."""
+    while True:
+        with _photo_lock:
+            if not _photo_queue:
+                _photo_worker[0] = None
+                return
+            key, ship, mmsi = _photo_queue.pop(0)
+        found = fetch_photo(key, ship, mmsi)
+        with _photo_lock:
+            _photo_busy.discard(key)
+            if found is None:
+                _photo_retry[key] = time.time() + 1800
+        if found:
+            PHOTO_NEWS.set()
+        time.sleep(3)
+
+
+def queue_photo_search(key, ship, mmsi):
+    with _photo_lock:
+        if key in _photo_busy or _photo_retry.get(key, 0) > time.time():
+            return
+        _photo_busy.add(key)
+        _photo_queue.append((key, dict(ship), mmsi))
+        if _photo_worker[0] is None:
+            _photo_worker[0] = threading.Thread(target=_photo_work, name="photos", daemon=True)
+            _photo_worker[0].start()
+
+
+def photo_for(ship, mmsi, width, height, budget=None):
+    """Thumbnail of the ship, or None if there is none (yet).
+
+    Found photos are kept on disk for good. A ship with no photo anywhere is not
+    asked about again for two weeks. On the live wallpaper (budget=None) a missing
+    photo is searched for in the background and shows up on a later redraw; for a
+    one-off picture `budget` is how many may be searched for now, on the spot."""
+    if not CFG["ship_photos"]:
+        return None
+    key = photo_key(ship, mmsi)
+    cached = (key, width, height)
+    if cached in _photos:
+        return _photos[cached]
+    path, miss = PHOTO_DIR / f"{key}.jpg", PHOTO_DIR / f"{key}.miss2"
+    if not path.exists():
+        if miss_stands(miss):
+            return None
+        if budget is None:
+            queue_photo_search(key, ship, mmsi)
+            return None
+        if budget[0] <= 0:
+            return None
+        budget[0] -= 1
+        if not fetch_photo(key, ship, mmsi):
+            return None
+    try:
+        photo = ImageOps.fit(Image.open(path).convert("RGB"), (width, height), Image.LANCZOS)
+    except Exception as error:  # a damaged file: forget it and search again another time
+        log(f"photo {path.name} could not be opened: {error!r}")
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        return None
+    _photos[cached] = photo
     return photo
 
 
@@ -1191,9 +1473,6 @@ def load_font(size, bold=False):
 def overlaps(box, others):
     return any(box[0] < o[2] and o[0] < box[2] and box[1] < o[3] and o[1] < box[3]
                for o in others)
-
-
-_last_photo_search = [0.0]
 
 
 def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
@@ -1313,12 +1592,6 @@ def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
         taken.append(panel)
         draw.text((panel[0] + pad * 2, panel[1] + title_h / 2 + pad / 2), "Largest ships in view",
                   font=small, fill=PLATE_TEXT + (210,), anchor="lm")
-        budget = [0]  # at most two new photo lookups every half minute
-        if photo_budget is not None:  # a one-off picture: look them all up now
-            budget = photo_budget
-        elif time.time() - _last_photo_search[0] >= 30:
-            _last_photo_search[0] = time.time()
-            budget = [2]
         big_font = load_font(round(16 * scale), bold=True)
         flag_big = round(13 * scale)
         step = round(20 * scale)
@@ -1334,7 +1607,9 @@ def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
             colour = CATEGORIES[category]["colour"]
             draw.rectangle([left, top, left + round(4 * scale), top + thumb_h], fill=colour + (255,))
             left += round(4 * scale) + pad // 2
-            photo = photo_for(ship.get("imo"), thumb_w, thumb_h, budget)
+            # On the live wallpaper (no budget) missing photos are searched for in
+            # the background, so the drawing never waits for a photo site.
+            photo = photo_for(ship, mmsi, thumb_w, thumb_h, photo_budget)
             if photo:
                 overlay.paste(photo, (left, top))
             else:
@@ -1831,6 +2106,9 @@ async def redraw_loop(view, ships, known, state):
         # Ships are redrawn at their own rate: the picture of them is only
         # refreshed every ship_update_seconds, however often the planes move.
         state["wake"].clear()  # before looking, so a wake during the drawing is kept
+        if PHOTO_NEWS.is_set():  # a ship photo has been found: show it
+            PHOTO_NEWS.clear()
+            state["dirty"] = True
         every = CFG["ship_update_seconds"]
         first_ships = not snapshot and bool(ships)  # do not sit on the first arrivals
         if snapshot is None or first_ships or (state["ships_dirty"]

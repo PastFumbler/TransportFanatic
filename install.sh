@@ -65,6 +65,25 @@ fi
 "$APP/venv/bin/python" -m pip install --quiet --disable-pip-version-check --upgrade pip
 "$APP/venv/bin/python" -m pip install --quiet --disable-pip-version-check --upgrade pillow websockets
 
+# An easy way back to the settings: a file to double-click in the Applications
+# folder of your home folder. (Made here, so macOS does not treat it as a download.)
+# It is not needed for the wallpaper itself, so a failure here only warns.
+OPENER="$HOME/Applications/TransportFanatic Settings.command"
+make_opener() {
+    mkdir -p "$HOME/Applications" &&
+        printf '#!/bin/bash\n"%s" "%s" --setup && "%s" "%s" --start\n' \
+            "$APP/venv/bin/python" "$SCRIPT" "$APP/venv/bin/python" "$SCRIPT" > "$OPENER" &&
+        chmod +x "$OPENER"
+}
+HAVE_OPENER=""
+if [ "$(uname -s)" = "Darwin" ]; then
+    if make_opener; then
+        HAVE_OPENER=1
+    else
+        echo "(The double-click settings file could not be created; the command below still works.)"
+    fi
+fi
+
 echo "Installed."
 if [ -n "${TRANSPORTFANATIC_NO_SETUP:-}" ]; then
     exit 0
@@ -77,5 +96,10 @@ fi
 
 echo
 echo "Your wallpaper will change in a minute or so, once the map has downloaded."
-echo "To change settings later, run:"
+if [ -n "$HAVE_OPENER" ]; then
+    echo "To change settings later, double-click \"TransportFanatic Settings\" in the"
+    echo "Applications folder inside your home folder, or run:"
+else
+    echo "To change settings later, run:"
+fi
 echo "  \"$APP/venv/bin/python\" \"$SCRIPT\" --setup"
