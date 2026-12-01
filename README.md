@@ -8,6 +8,52 @@ Free, open source, for Windows and macOS. No account needed except a free AIS ke
 
 *New York harbour on the official NOAA chart: five minutes of real traffic squeezed into seven seconds. Unedited output, shrunk to fit the page.*
 
+## Install
+
+### Windows 10 / 11
+
+1. **[Download the ZIP](https://github.com/PastFumbler/TransportFanatic/archive/refs/heads/main.zip).**
+2. **Unzip it**: right-click the downloaded file and choose **Extract All**.
+3. In the unzipped folder, **double-click `install.bat`**. If Windows asks whether to run it, choose **Run**.
+4. The settings window opens. Type a place, press **Find**, then press **Save and start**.
+
+That is all: your wallpaper is now live, and it starts with Windows from now on. The installer fetches Python through Windows' own installer (winget) if you do not have it. No administrator rights needed.
+
+**To open it again later**, double-click **`start.bat`** in the same folder, or open the Start Menu and type **TransportFanatic**.
+
+<details>
+<summary>Rather paste one line into PowerShell?</summary>
+
+Press **Start**, type **PowerShell**, open it, paste this line and press Enter. It does the same as `install.bat`.
+
+```powershell
+irm https://raw.githubusercontent.com/PastFumbler/TransportFanatic/main/install.ps1 | iex
+```
+
+</details>
+
+### macOS
+
+Open **Terminal** (Cmd+Space, type "Terminal"), paste this line and press Return:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/PastFumbler/TransportFanatic/main/install.sh | bash
+```
+
+It asks where you want to look, then starts the wallpaper and sets it to start at login. It uses the newest working Python 3 it finds, or the one that comes with Apple's developer tools; if macOS offers to install those, say yes and run the line again.
+
+### Get a ship key (free, two minutes)
+
+> **Heads-up:** AISStream has announced that it will shut down on 31 December 2026. Ships will stop appearing then unless another ship source has been added by that time; the chart and the aircraft are not affected.
+
+Ships come from AISStream, which wants a free key:
+
+1. Go to <https://aisstream.io> and sign in (GitHub or Google).
+2. Open **API Keys** and create one.
+3. Paste it into the settings.
+
+Without a key you still get the chart and the aircraft.
+
 ## What you see
 
 ### Ships (live AIS)
@@ -67,42 +113,6 @@ The land comes in eight styles: **topo** (OpenTopoMap: relief shading, contour l
 ![The same place at five radii](screenshots/radius.gif)
 
 All of these are the program's own output at 1920×1080, captured on 1 December 2026.
-
-## Install
-
-### Windows 10 / 11
-
-Press **Start**, type **PowerShell**, open it, paste this line and press Enter:
-
-```powershell
-irm https://raw.githubusercontent.com/PastFumbler/TransportFanatic/main/install.ps1 | iex
-```
-
-It fetches Python through Windows' own installer (winget) if you do not have it, opens the settings window, and sets the wallpaper to start with Windows. No administrator rights needed.
-
-Prefer clicking? Download the [ZIP](https://github.com/PastFumbler/TransportFanatic/archive/refs/heads/main.zip), unzip it and double-click **install.bat**. After that, double-click **start.bat** in the same folder any time: it opens the settings window, where **Save and start** starts the wallpaper.
-
-### macOS
-
-Open **Terminal** (Cmd+Space, type "Terminal"), paste this line and press Return:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/PastFumbler/TransportFanatic/main/install.sh | bash
-```
-
-It asks where you want to look, then starts the wallpaper and sets it to start at login. It uses the newest working Python 3 it finds, or the one that comes with Apple's developer tools; if macOS offers to install those, say yes and run the line again.
-
-### Get a ship key (free, two minutes)
-
-> **Heads-up:** AISStream has announced that it will shut down on 31 December 2026. Ships will stop appearing then unless another ship source has been added by that time; the chart and the aircraft are not affected.
-
-Ships come from AISStream, which wants a free key:
-
-1. Go to <https://aisstream.io> and sign in (GitHub or Google).
-2. Open **API Keys** and create one.
-3. Paste it into the settings.
-
-Without a key you still get the chart and the aircraft.
 
 ## Settings
 
