@@ -80,7 +80,7 @@ irm https://raw.githubusercontent.com/PastFumbler/TransportFanatic/main/install.
 
 It fetches Python through Windows' own installer (winget) if you do not have it, opens the settings window, and sets the wallpaper to start with Windows. No administrator rights needed.
 
-Prefer clicking? Download the [ZIP](https://github.com/PastFumbler/TransportFanatic/archive/refs/heads/main.zip), unzip it and double-click **install.bat**.
+Prefer clicking? Download the [ZIP](https://github.com/PastFumbler/TransportFanatic/archive/refs/heads/main.zip), unzip it and double-click **install.bat**. The same folder has **settings.bat**: double-click it any time to open the settings window.
 
 ### macOS
 
@@ -108,7 +108,7 @@ Without a key you still get the chart and the aircraft.
 
 ![The settings window](screenshots/settings-window.png)
 
-**To open the settings again later:** on Windows, open the Start Menu and type **TransportFanatic**, or type `transportfanatic` in PowerShell. On macOS, double-click **TransportFanatic Settings** in the Applications folder inside your home folder.
+**To open the settings again later:** on Windows, open the Start Menu and type **TransportFanatic**, or type `transportfanatic` in PowerShell, or double-click **settings.bat** from the downloaded ZIP. On macOS, double-click **TransportFanatic Settings** in the Applications folder inside your home folder.
 
 Type a place, press **Find**, choose a radius, press **Save and start**. A running wallpaper picks up any change within a few seconds; a new place takes a minute to download its map, which is then kept.
 
