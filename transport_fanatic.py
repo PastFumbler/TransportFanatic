@@ -441,8 +441,8 @@ def _mac_screen_size():
 _mac_way = [None]  # which way of setting the wallpaper worked last time
 
 
-def _mac_wallpaper_native(path):
-    """Ask macOS directly (the NSWorkspace call), for every screen. Needs no permission."""
+def _mac_bridge():
+    """(send, cls): the two calls needed to talk to macOS's own programming interface."""
     objc = ctypes.cdll.LoadLibrary("/usr/lib/libobjc.A.dylib")
     ctypes.cdll.LoadLibrary("/System/Library/Frameworks/AppKit.framework/AppKit")
     objc.objc_getClass.restype = ctypes.c_void_p
@@ -458,6 +458,30 @@ def _mac_wallpaper_native(path):
     def cls(name):
         return objc.objc_getClass(name.encode())
 
+    return send, cls
+
+
+def mac_stay_out_of_the_dock():
+    """Tell macOS this is a background helper with no window of its own.
+
+    A program that talks to the screen (as setting the wallpaper does) is taken
+    for an ordinary app: macOS puts a Python icon in the Dock and bounces it,
+    waiting for a window that never comes. Must be called first thing, before
+    anything else touches the screen."""
+    if not IS_MAC:
+        return
+    try:
+        send, cls = _mac_bridge()
+        app = send(cls("NSApplication"), "sharedApplication")
+        # 2 = "prohibited": no Dock icon, no menu bar, never comes to the front
+        send(app, "setActivationPolicy:", 2, result=ctypes.c_bool, kinds=[ctypes.c_long])
+    except Exception as error:
+        log(f"could not hide the Dock icon: {error!r}")
+
+
+def _mac_wallpaper_native(path):
+    """Ask macOS directly (the NSWorkspace call), for every screen. Needs no permission."""
+    send, cls = _mac_bridge()
     pointer = ctypes.c_void_p
     pool = send(send(cls("NSAutoreleasePool"), "alloc"), "init")
     try:
@@ -2630,12 +2654,14 @@ def main(argv=None):
         if not has_place(CFG):
             print("No place chosen. Use --place NAME, or --lat and --lon.")
             return 1
+        mac_stay_out_of_the_dock()
         return asyncio.run(preview(args.preview, args.output, args.apply))
 
     use_settings(load_settings())
     if not args.run and not has_place(CFG) and not open_settings(start_after=False):
         print("No place chosen yet. Run again with --settings.")
         return 1
+    mac_stay_out_of_the_dock()  # after any settings window, which does need the Dock
     lock = take_lock()
     if lock is None:
         print("TransportFanatic is already running.")

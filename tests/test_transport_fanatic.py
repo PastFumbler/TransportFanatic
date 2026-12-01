@@ -748,6 +748,10 @@ def test_screen_size_is_sensible():
     assert sw.screen_size() == (1234, 567)
 
 
+def test_hiding_the_dock_icon_never_stops_the_program():
+    sw.mac_stay_out_of_the_dock()  # does its work on macOS, nothing elsewhere; must not raise
+
+
 def test_battery_check_answers_yes_or_no():
     assert sw.on_battery() in (True, False)
 
