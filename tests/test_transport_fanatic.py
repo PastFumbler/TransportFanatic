@@ -649,6 +649,34 @@ def test_a_slow_ship_feed_does_not_hold_up_the_planes(monkeypatch):
     assert fake.asked and fake.open == 0  # the feed was still being waited for, and was let go
 
 
+def test_a_name_running_out_over_the_sea_shows_through_the_chart():
+    """The chart covers the sea; a town's name that crosses the coast must stay whole."""
+    from PIL import ImageDraw
+    sw.use_settings(sw.clean_settings({"latitude": 34.7, "longitude": 33.5, "map_style": "street"}))
+    sea, paper = (170, 211, 223), (242, 239, 233)
+    land = Image.new("RGB", (400, 240), sea)
+    draw = ImageDraw.Draw(land)
+    draw.rectangle((0, 0, 199, 239), fill=paper)                # land on the left
+    draw.line((200, 200, 399, 120), fill=(160, 90, 190), width=2)  # a border out at sea
+    draw.rectangle((230, 96, 330, 114), fill=(255, 255, 255))   # a name on the sea: pale rim
+    for x in range(236, 326, 12):
+        draw.rectangle((x, 100, x + 5, 110), fill=(40, 40, 40))  # ... round dark letters
+    chart = Image.new("RGBA", land.size, (0, 0, 0, 0))
+    chart.paste((90, 150, 200, 255), (195, 0, 400, 240))         # depths, over all the sea
+
+    names = sw.names_over_water(land, chart)
+    shown = Image.alpha_composite(Image.alpha_composite(land.convert("RGBA"), chart), names)
+    assert shown.getpixel((238, 105))[:3] == (40, 40, 40)        # the letters are back
+    assert shown.getpixel((235, 99))[:3] == (255, 255, 255)      # with the rim next to them
+    assert shown.getpixel((300, 160))[:3] == (90, 150, 200)      # the border stays under the chart
+    assert shown.getpixel((360, 30))[:3] == (90, 150, 200)       # and open sea is still chart
+
+    # a photograph has no flat sea to tell lettering from: nothing is brought back
+    photo = Image.effect_noise(land.size, 60).convert("RGB")
+    assert sw.names_over_water(photo, chart) is None
+    assert sw.names_over_water(land, Image.new("RGBA", land.size, (0, 0, 0, 0))) is None
+
+
 def test_planes_come_from_the_spare_source_when_the_first_refuses(monkeypatch):
     """One source running out of its daily allowance must not empty the sky."""
     asked = []

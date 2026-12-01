@@ -983,6 +983,76 @@ def build_land_map(view):
     return crop
 
 
+def names_over_water(land, layer):
+    """The lettering the land map put over the sea and the chart then covered:
+    the ends of town and island names that run out past the coast. Returned as a
+    see-through picture to lay back on top of the chart.
+
+    It is found by colour. On a drawn map the sea is one flat colour, and a map
+    gives its lettering a rim on the other side of that colour (pale round dark
+    letters) so it can be read over anything. A ferry line or a border has no
+    rim and stays hidden. Photographs and maps with seabed relief have no flat
+    sea, and nothing written on it either: None."""
+    under = layer.getchannel("A").point(lambda a: 255 if a > 200 else 0)
+    hidden = under.histogram()[255]
+    if not hidden:
+        return None
+    sea = tuple(max(range(256), key=band.histogram(mask=under).__getitem__)
+                for band in land.split())
+    flat = Image.new("RGB", land.size, sea)
+    red, green, blue = ImageChops.difference(land, flat).split()
+    apart = ImageChops.lighter(ImageChops.lighter(red, green), blue)  # how unlike the sea
+    if sum(apart.histogram(mask=under)[:10]) < hidden * 0.6:
+        return None
+    # Everything standing in the water: not sea-coloured, and not part of the land,
+    # which is whatever is too big to be a line of lettering.
+    drawn = apart.point(lambda d: 255 if d >= 10 else 0)
+    shore = drawn
+    for _ in range(6):
+        shore = shore.filter(ImageFilter.MinFilter(5))
+    for _ in range(7):
+        shore = shore.filter(ImageFilter.MaxFilter(5))
+    afloat = ImageChops.subtract(drawn, shore)
+
+    def most(picture):  # the largest value that more than a few stray pixels reach
+        counts, few, top = picture.histogram(), land.width * land.height // 5000, 255
+        while top > 0 and sum(counts[top:]) < few:
+            top -= 1
+        return top
+    grey, grey_sea = land.convert("L"), flat.convert("L")
+    darker, paler = ImageChops.subtract(grey_sea, grey), ImageChops.subtract(grey, grey_sea)
+    ink, rim = (darker, paler) if most(darker) >= most(paler) else (paler, darker)
+    ink_top, rim_top = most(ink), most(rim)
+    if ink_top < 60 or rim_top < 12:
+        return None
+    strokes = ImageChops.multiply(ink.point(lambda d: 255 if d >= ink_top * 0.25 else 0), afloat)
+    rims = rim.point(lambda d: 255 if d >= max(12, rim_top * 0.5) else 0)
+    strokes = ImageChops.multiply(strokes, rims.filter(ImageFilter.MaxFilter(5)))
+    # Place names only, not the names of ferry routes and borders, which would be
+    # left floating without their lines. On a map in colour those are written in
+    # colour and places in black or grey. A grey map cannot tell them apart that
+    # way, so there only names within reach of the land (where the chart is not)
+    # come back.
+    if CFG["map_style"] in ("dark", "light"):
+        small = ImageChops.invert(under).resize((max(1, land.width // 8),
+                                                 max(1, land.height // 8)))
+        places = small.filter(ImageFilter.MaxFilter(21)).resize(land.size)
+        places = places.point(lambda v: 255 if v > 127 else 0)
+    else:
+        places = land.convert("HSV").getchannel("S").point(lambda s: 255 if s < 60 else 0)
+    strokes = ImageChops.multiply(strokes, places)
+    # Each letter comes back with its rim. So does the land right beside it, where
+    # a chart that spills over the coast has taken the next letter of the name.
+    letters = strokes.filter(ImageFilter.MaxFilter(5))
+    beside = letters.filter(ImageFilter.MaxFilter(9)).filter(ImageFilter.MaxFilter(9))
+    letters = ImageChops.lighter(letters, ImageChops.multiply(beside, shore))
+    # Faint pixels, the soft edges of the letters, come back faintly.
+    letters = ImageChops.multiply(letters, apart.point(lambda d: max(0, min(255, (d - 14) * 6))))
+    names = land.convert("RGBA")
+    names.putalpha(ImageChops.multiply(letters, under))
+    return names
+
+
 def build_basemap(view):
     """Land map with the nautical chart laid over the sea.
 
@@ -996,7 +1066,7 @@ def build_basemap(view):
                                                 ("s", "chart_seamarks")) if CFG[key])
     if CFG["charts"] == "off" or not wanted:
         return land, credits, True
-    name = (f"chart_{CFG['map_style']}_{CFG['charts']}_{wanted}_{CFG['chart_depth_style']}"
+    name = (f"chart2_{CFG['map_style']}_{CFG['charts']}_{wanted}_{CFG['chart_depth_style']}"
             f"_{view_tag(view)}")
     cache, note = DATA_DIR / f"{name}.png", DATA_DIR / f"{name}.json"
     if cache.exists() and note.exists():
@@ -1007,9 +1077,13 @@ def build_basemap(view):
             pass  # damaged files: build it again
 
     overlays, chart_credits, complete = chart_overlays(view)
-    chart = land.convert("RGBA")
+    layer = Image.new("RGBA", land.size, (0, 0, 0, 0))
     for overlay in overlays:
-        chart = Image.alpha_composite(chart, overlay)
+        layer = Image.alpha_composite(layer, overlay)
+    chart = Image.alpha_composite(land.convert("RGBA"), layer)
+    names = names_over_water(land, layer)
+    if names:
+        chart = Image.alpha_composite(chart, names)
     chart = chart.convert("RGB")
     if complete and CFG is settings:  # otherwise the missing layers are tried again later
         chart.save(cache)
