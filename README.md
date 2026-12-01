@@ -17,6 +17,7 @@ Free, open source, for Windows and macOS. No account needed except a free AIS ke
 - **Arrowheads point along the course over ground** when a ship is making way (falling back to true heading). A ship at anchor or alongside is a round dot.
 - **Track lines** behind each tanker, cargo and passenger ship, from its last 30 reported positions.
 - **Nameplates with the flag of registry**, worked out from the MMSI's country digits (MID). Plates dodge each other in a crowded anchorage and join back to their ship with a leader line.
+- **Busy harbours stay readable.** With more than 40 tankers, cargo and passenger ships in view (Rotterdam has over two thousand vessels), only the 10 largest are drawn, so you see the giants instead of a carpet of labels. The number is yours to set, or switch it off to see everything.
 - **The largest ships are picked out in gold** on the map (a thin gold ring and a gold-edged nameplate), so you can find the giants at a glance. Can be switched off.
 - **"Largest ships in view" panel** with, for each ship:
   - name, flag state and type
@@ -44,7 +45,7 @@ The chart source is chosen by where you point it. Nothing to configure.
 | European seas | [EMODnet Bathymetry](https://emodnet.ec.europa.eu/en/bathymetry) + [OpenSeaMap](https://www.openseamap.org) | High-resolution depth shading, depth contour lines, buoys, lights and harbour symbols |
 | Everywhere else | [GEBCO](https://www.gebco.net) world grid + OpenSeaMap | Depth shading (coarser, about 450 m), buoys, lights and harbour symbols |
 
-The land is [OpenTopoMap](https://opentopomap.org): relief shading, contour lines, towns, roads, railways and airports. A plain dark style is there too if you like your desktop calmer.
+The land comes in eight styles: **topo** (OpenTopoMap: relief shading, contour lines, towns, roads, railways and airports), **dark** and **light** (calm, so the ships stand out), **street**, **atlas**, **satellite** (aerial photographs), **ocean** (seabed relief) and **natgeo** (National Geographic's classic look).
 
 > **Not for navigation.** These charts are decoration. Positions are delayed and incomplete.
 
@@ -125,7 +126,7 @@ Everything is stored in `settings.json` (run `--status` to see where), which you
 | `plane_update_seconds_on_battery` | `30` (macOS `60`) | … and on battery |
 | `plane_fetch_seconds` | `15` | How often real aircraft positions are fetched |
 | `plane_opacity` | `0.6` | How solid the aircraft are drawn |
-| `map_style` | `topo` | `topo` or `dark` |
+| `map_style` | `topo` | `topo`, `dark`, `light`, `street`, `atlas`, `satellite`, `ocean` or `natgeo` |
 | `map_brightness` | `1.0` | Below 1 dims the map behind your icons |
 | `charts` | `auto` | `auto`, `noaa`, `emodnet`, `gebco` or `off` |
 | `chart_depth_colours` | `true` | Shade the sea by depth |
@@ -133,6 +134,8 @@ Everything is stored in `settings.json` (run `--status` to see where), which you
 | `chart_depth_contours` | `true` | Depth contour lines |
 | `chart_seamarks` | `true` | Buoys, lights, harbour symbols |
 | `biggest_list` | `5` | How many of the largest ships to list, 0–8 |
+| `biggest_list_size` | `100` | Size of that list, in percent of normal (50–200) |
+| `ships_when_busy` | `10` | In a busy place (over 40 tankers, cargo and passenger ships in view) show only this many of the largest and hide the rest. 0 shows everything |
 | `highlight_biggest` | `true` | A thin gold outline on the map around the ships in that list, which also get first pick of the name-plate spots |
 | `ship_photos` | `true` | Look up a photo for listed ships. Searches run in the background and never hold up the picture |
 | `use_vesselfinder` | `false` | Also try vesselfinder.com when the free sources have nothing. It has a photo of most ships and small boats (about nine in ten in testing, against one in three without it), but those photos are copyrighted: for your own desktop only, never for screenshots you publish |
@@ -140,6 +143,7 @@ Everything is stored in `settings.json` (run `--status` to see where), which you
 | `trail_points` | `30` | Length of the track line behind each coloured ship |
 | `pause_drawing_on_battery` | `false` | Only redraw while plugged in |
 | `screen_size` | `auto` | Or a fixed size such as `2560x1440` |
+| `screen_inches` | `0` | Your screen's diagonal in inches, e.g. `27` or `34`. Text, markers and the list are then drawn the same real size on any screen; with `0` they simply scale with the picture's height |
 
 ## Commands
 
@@ -200,7 +204,7 @@ Look at `log.txt` in the data folder (`--status` shows where). The usual causes:
 
 ## Credits
 
-Map © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, SRTM; map style © [OpenTopoMap](https://opentopomap.org) (CC-BY-SA). Charts: NOAA Office of Coast Survey; EMODnet Bathymetry Consortium; GEBCO Compilation Group; [OpenSeaMap](https://www.openseamap.org) contributors. Ships: [aisstream.io](https://aisstream.io). Aircraft: [adsb.lol](https://adsb.lol) (ODbL) and [adsbdb.com](https://www.adsbdb.com). Ship photos: [Wikimedia Commons](https://commons.wikimedia.org) and [Wikidata](https://www.wikidata.org); optionally [VesselFinder](https://www.vesselfinder.com). Port names: UN/LOCODE. Flags: [flagcdn.com](https://flagcdn.com).
+Map © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, SRTM; map style © [OpenTopoMap](https://opentopomap.org) (CC-BY-SA). The atlas, satellite, ocean and natgeo styles: © [Esri](https://www.esri.com) and its data providers (Maxar, Earthstar Geographics, GEBCO, NOAA, Garmin, National Geographic). Charts: NOAA Office of Coast Survey; EMODnet Bathymetry Consortium; GEBCO Compilation Group; [OpenSeaMap](https://www.openseamap.org) contributors. Ships: [aisstream.io](https://aisstream.io). Aircraft: [adsb.lol](https://adsb.lol) (ODbL) and [adsbdb.com](https://www.adsbdb.com). Ship photos: [Wikimedia Commons](https://commons.wikimedia.org) and [Wikidata](https://www.wikidata.org); optionally [VesselFinder](https://www.vesselfinder.com). Port names: UN/LOCODE. Flags: [flagcdn.com](https://flagcdn.com).
 
 The screenshots and GIFs on this page contain map, chart and photo material from those sources, which stays under its own terms and is not covered by this project's licence. The ship photos in them are from [Wikimedia Commons](https://commons.wikimedia.org), cropped to fit:
 

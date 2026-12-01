@@ -84,6 +84,9 @@ DEFAULTS = {
     "trail_points": 30,          # how many past positions to keep per ship
     "biggest_list": 5,           # how many of the largest ships to list (0 = off)
     "highlight_biggest": True,   # thin gold outline on those ships on the map
+    "biggest_list_size": 100,    # size of that list, in percent of normal
+    "ships_when_busy": 10,       # in a busy place, show only this many of the largest
+                                 # ships on the map and hide the rest (0 = show all)
     "ship_photos": True,         # look up a photo for each listed ship
     "use_vesselfinder": False,   # if Wikimedia Commons has no photo, try vesselfinder.com
                                  # (those photos are copyrighted: private desktops only)
@@ -106,13 +109,18 @@ DEFAULTS = {
     # Other.
     "pause_drawing_on_battery": False,  # True = only redraw while plugged in
     "screen_size": "auto",       # or e.g. "2560x1440"
+    "screen_inches": 0.0,        # the screen's diagonal, e.g. 27; text and markers are then
+                                 # drawn the same real size on any screen (0 = not given)
 }
 LIMITS = {"radius_km": (1, 500), "ship_update_seconds": (5, 3600),
           "plane_update_seconds": (1, 3600), "plane_update_seconds_on_battery": (1, 3600),
           "plane_fetch_seconds": (5, 3600), "plane_opacity": (0.1, 1.0),
           "map_brightness": (0.2, 1.5), "forget_after_minutes": (1, 240),
-          "trail_points": (0, 500), "biggest_list": (0, 8)}
-CHOICES = {"map_style": ("topo", "dark"), "chart_depth_style": ("blue", "rainbow"),
+          "trail_points": (0, 500), "biggest_list": (0, 8),
+          "biggest_list_size": (50, 200), "ships_when_busy": (0, 500),
+          "screen_inches": (0, 200)}
+CHOICES = {"map_style": ("topo", "dark", "light", "street", "atlas", "satellite", "ocean",
+                         "natgeo"), "chart_depth_style": ("blue", "rainbow"),
            "charts": ("auto", "noaa", "emodnet", "gebco", "off")}
 
 CFG = dict(DEFAULTS)  # the settings in use; replaced by use_settings()
@@ -213,6 +221,15 @@ GOLD = (255, 200, 40)
 OUTLINE = (8, 14, 24)
 PLATE_FILL = (10, 18, 30, 225)
 PLATE_TEXT = (236, 240, 245)
+
+
+def true_length(ship):
+    """The ship's length in metres, or 0 when what it broadcasts cannot be right:
+    a barge 468 m long and 9 m wide has simply been set up wrongly."""
+    length, beam = ship.get("length") or 0, ship.get("beam") or 0
+    if not 0 < length <= 460 or (beam and length / beam > 20):
+        return 0
+    return length
 
 
 def category_of(ais_type):
@@ -317,11 +334,27 @@ PID_FILE = DATA_DIR / "running.pid"
 KNOWN_FILE = DATA_DIR / "known_ships.json"
 SHIPS_FILE = DATA_DIR / "last_positions.json"
 STREAM_URL = "wss://stream.aisstream.io/v0/stream"
+ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services/"
 MAPS = {
     "topo": {"url": "https://tile.opentopomap.org/{z}/{x}/{y}.png",
              "credit": "map © OpenStreetMap contributors, SRTM · style © OpenTopoMap (CC-BY-SA)"},
     "dark": {"url": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
              "credit": "map © OpenStreetMap contributors"},
+    # the same map, in pale greys: the calmest background of all
+    "light": {"url": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+              "credit": "map © OpenStreetMap contributors"},
+    "street": {"url": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+               "credit": "map © OpenStreetMap contributors"},
+    # Esri's free basemaps. "zoom" is the finest level they hold everywhere; a
+    # closer view is drawn from that level, a little softer.
+    "atlas": {"url": ESRI + "World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
+              "credit": "map © Esri and its data providers"},
+    "satellite": {"url": ESRI + "World_Imagery/MapServer/tile/{z}/{y}/{x}",
+                  "credit": "imagery © Esri, Maxar, Earthstar Geographics"},
+    "ocean": {"url": ESRI + "Ocean/World_Ocean_Base/MapServer/tile/{z}/{y}/{x}", "zoom": 12,
+              "credit": "map © Esri, GEBCO, NOAA, Garmin"},
+    "natgeo": {"url": ESRI + "NatGeo_World_Map/MapServer/tile/{z}/{y}/{x}", "zoom": 12,
+               "credit": "map © National Geographic, Esri"},
 }
 FLAG_URLS = ("https://flagcdn.com/w80/{cc}.png",
              "https://raw.githubusercontent.com/google/region-flags/gh-pages/png/{CC}.png")
@@ -742,8 +775,10 @@ def tile_mosaic(view, url, overlay=False):
 
     overlay=True is for see-through layers: tiles that do not exist are skipped.
     """
-    # Pick the zoom whose tiles are about as sharp as the screen.
-    zoom = max(1, min(15, math.ceil(math.log2(view.width / (view.w * 256)))))
+    # Pick the zoom whose tiles are about as sharp as the screen, as far as this
+    # map goes.
+    finest = min([style.get("zoom", 15) for style in MAPS.values() if style["url"] == url] or [15])
+    zoom = max(1, min(finest, math.ceil(math.log2(view.width / (view.w * 256)))))
     while True:
         n = 2 ** zoom
         tx0, tx1 = int(view.x0 * n), int((view.x0 + view.w) * n)
@@ -933,6 +968,9 @@ def build_land_map(view):
     if style == "dark":  # invert the greyscale map, then tint it navy
         grey = ImageOps.autocontrast(ImageOps.invert(crop.convert("L")), cutoff=1)
         crop = ImageOps.colorize(grey, NAVY, (150, 175, 200)).convert("RGB")
+    elif style == "light":  # the greyscale map, lifted into pale greys
+        grey = ImageOps.autocontrast(crop.convert("L"), cutoff=1)
+        crop = ImageOps.colorize(grey, (118, 128, 140), (250, 251, 252)).convert("RGB")
     spare = cache.with_suffix(f".{threading.get_ident()}.tmp")
     crop.save(spare, "PNG")
     os.replace(spare, cache)  # never leaves a half-written map behind
@@ -1501,12 +1539,38 @@ def overlaps(box, others):
                for o in others)
 
 
+BUSY = 40  # more tankers, cargo and passenger ships than this in view is "busy"
+
+
+def ui_scale(view):
+    """How large to draw text and markers: 1.0 is right for a 24-inch full-HD screen.
+
+    When the screen's diagonal is given, things come out the same real size on any
+    screen. Otherwise the picture's height is all there is to go by."""
+    if CFG["screen_inches"]:
+        dots_per_inch = math.hypot(view.width, view.height) / CFG["screen_inches"]
+        return min(4.0, max(0.6, dots_per_inch / 92))
+    return view.height / 1080
+
+
+def ships_to_show(visible):
+    """Which of the ships in view are drawn. Normally all of them. In a busy place
+    only the largest few (never fewer than the list of largest ships holds), so
+    that they can be picked out at all; the rest are left off the map."""
+    limit = CFG["ships_when_busy"]
+    coloured = [v for v in visible if v[4]]
+    if not limit or len(coloured) <= BUSY:
+        return list(visible)
+    limit = max(limit, CFG["biggest_list"])
+    return sorted(coloured, key=lambda v: -true_length(v[1]))[:limit]
+
+
 def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
                    photo_budget=None):
     image = basemap.convert("RGBA")
     overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
-    scale = view.height / 1080
+    scale = ui_scale(view)
     if planes:  # planes go underneath the ships and their labels
         plane_layer = Image.new("RGBA", image.size, (0, 0, 0, 0))
         draw_planes(plane_layer, view, planes, scale)
@@ -1520,6 +1584,8 @@ def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
         x, y = view.to_pixel(ship["lat"], ship["lon"])
         if 0 <= x <= view.width and 0 <= y <= view.height:
             visible.append((mmsi, ship, x, y, category_of(ship.get("type"))))
+    in_view = len(visible)
+    visible = ships_to_show(visible)
 
     # Trails, only for the three named kinds of ship.
     for mmsi, ship, x, y, category in visible:
@@ -1530,8 +1596,20 @@ def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
 
     # The largest tankers, cargo and passenger ships in view: listed bottom right,
     # and (if wanted) picked out on the map with a thin gold outline.
-    biggest = sorted((v for v in visible if v[4] and v[1].get("length")),
-                     key=lambda v: -v[1]["length"])[:CFG["biggest_list"]]
+    pad = round(6 * scale)
+    fx, fy = round(12 * scale), view.height - round(78 * scale)
+    fh = round(12 * scale) + 2 * pad
+    ps = scale * CFG["biggest_list_size"] / 100  # the list has a size of its own
+    ppad = round(6 * ps)
+    row_h, thumb_w = round(114 * ps), round(150 * ps)
+    thumb_h = row_h - ppad * 2
+    panel_w = round(560 * ps)
+    title_h = round(28 * ps)
+    fits = max(0, (fy + fh - title_h - ppad - round(8 * scale)) // row_h)  # rows that fit
+    biggest = sorted((v for v in visible if v[4] and true_length(v[1])),
+                     key=lambda v: -true_length(v[1]))[:min(CFG["biggest_list"], fits)]
+    panel = (view.width - panel_w - fx, fy + fh - title_h - row_h * len(biggest) - ppad,
+             view.width - fx, fy + fh)
     golden = {v[0] for v in biggest} if CFG["highlight_biggest"] else set()
     rim = max(4, round(5 * scale))  # half of it shows outside the marker's own edge
 
@@ -1565,10 +1643,18 @@ def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
                          outline=OUTLINE + (255,), width=line)
         taken.append((x - r, y - r, x + r, y + r))
 
+    # The footer and the list of largest ships are drawn on a layer of their own,
+    # which goes on top at the end; whatever the map layer has underneath them
+    # (trails, markers, the lines joining names to ships) is wiped, so nothing
+    # runs across them.
+    map_layer, map_draw, covers = overlay, draw, []
+    overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+
     # Footer with the colour key, in its own dark strip.
-    pad = round(6 * scale)
     key_size = round(10 * scale)
-    parts = [(None, f"{len(visible)} ships"
+    parts = [(None, (f"{in_view} ships" if len(visible) == in_view else
+                     f"the {len(visible)} largest of {in_view} ships")
                     + (f"  ·  {len(planes)} planes" if CFG["planes"] else "")
                     + f"  ·  {time.strftime('%H:%M')}"
                     + (f"  ·  {status}" if status else ""))]
@@ -1581,9 +1667,7 @@ def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
     if CFG["ship_photos"] and CFG["biggest_list"]:
         credits.append("photos: Wikimedia Commons"
                        + (", VesselFinder" if CFG["use_vesselfinder"] else ""))
-    fx, fy = round(12 * scale), view.height - round(78 * scale)
-    fh = round(12 * scale) + 2 * pad
-    room = view.width - fx * 3 - (round(560 * scale) if CFG["biggest_list"] else 0)
+    room = view.width - fx * 3 - (panel_w if biggest else 0)
     widths = [draw.textlength(text, font=small) + (key_size + pad if colour else 0)
               for colour, text in parts]
     used = sum(widths) + pad * 3 * (len(parts) + 1)
@@ -1600,12 +1684,12 @@ def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
         draw.rounded_rectangle(box, radius=pad, fill=PLATE_FILL)
         draw.text((fx + pad * 2, top + fh / 2), text, font=small, fill=PLATE_TEXT + (210,),
                   anchor="lm")
-        taken.append(box)
+        covers.append(box)
     parts.append((None, " · ".join(rows[0])))
     widths.append(draw.textlength(parts[-1][1], font=small))
     footer = (fx, fy, fx + sum(widths) + pad * 3 * len(parts), fy + fh)
     draw.rounded_rectangle(footer, radius=pad, fill=PLATE_FILL)
-    taken.append(footer)
+    covers.append(footer)
     cx = fx + pad * 2
     for (colour, text), width in zip(parts, widths):
         if colour:
@@ -1617,21 +1701,16 @@ def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
             draw.text((cx, fy + fh / 2), text, font=small, fill=PLATE_TEXT + (210,), anchor="lm")
         cx += width + pad * 3
 
-    # Bottom right: the list of those largest ships.
+    # Bottom right: the list of those largest ships, at its own size.
     if biggest:
-        row_h, thumb_w = round(114 * scale), round(150 * scale)
-        thumb_h = row_h - pad * 2
-        panel_w = round(560 * scale)
-        title_h = round(28 * scale)
-        panel = (view.width - panel_w - fx, fy + fh - title_h - row_h * len(biggest) - pad,
-                 view.width - fx, fy + fh)
-        draw.rounded_rectangle(panel, radius=pad, fill=PLATE_FILL)
-        taken.append(panel)
-        draw.text((panel[0] + pad * 2, panel[1] + title_h / 2 + pad / 2), "Largest ships in view",
-                  font=small, fill=PLATE_TEXT + (210,), anchor="lm")
-        big_font = load_font(round(16 * scale), bold=True)
-        flag_big = round(13 * scale)
-        step = round(20 * scale)
+        draw.rounded_rectangle(panel, radius=ppad, fill=PLATE_FILL)
+        covers.append(panel)
+        psmall = load_font(round(12 * ps))
+        draw.text((panel[0] + ppad * 2, panel[1] + title_h / 2 + ppad / 2),
+                  "Largest ships in view", font=psmall, fill=PLATE_TEXT + (210,), anchor="lm")
+        big_font = load_font(round(16 * ps), bold=True)
+        flag_big = round(13 * ps)
+        step = round(20 * ps)
 
         def fitted(text, use_font, room):
             while len(text) > 3 and draw.textlength(text, font=use_font) > room:
@@ -1639,11 +1718,11 @@ def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
             return text
 
         for row, (mmsi, ship, x, y, category) in enumerate(biggest):
-            top = panel[1] + title_h + pad + row * row_h
-            left = panel[0] + pad * 2
+            top = panel[1] + title_h + ppad + row * row_h
+            left = panel[0] + ppad * 2
             colour = CATEGORIES[category]["colour"]
-            draw.rectangle([left, top, left + round(4 * scale), top + thumb_h], fill=colour + (255,))
-            left += round(4 * scale) + pad // 2
+            draw.rectangle([left, top, left + round(4 * ps), top + thumb_h], fill=colour + (255,))
+            left += round(4 * ps) + ppad // 2
             # On the live wallpaper (no budget) missing photos are searched for in
             # the background, so the drawing never waits for a photo site.
             photo = photo_for(ship, mmsi, thumb_w, thumb_h, photo_budget)
@@ -1651,22 +1730,27 @@ def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
                 overlay.paste(photo, (left, top))
             else:
                 draw.rectangle([left, top, left + thumb_w, top + thumb_h], fill=(30, 42, 58, 255))
-                draw.text((left + thumb_w / 2, top + thumb_h / 2), "no photo", font=small,
+                draw.text((left + thumb_w / 2, top + thumb_h / 2), "no photo", font=psmall,
                           fill=(110, 124, 140, 255), anchor="mm")
-            tx = left + thumb_w + pad * 2
-            room = panel[2] - pad * 2 - tx
-            line_y = top + round(11 * scale)
+            tx = left + thumb_w + ppad * 2
+            room = panel[2] - ppad * 2 - tx
+            line_y = top + round(11 * ps)
             draw.text((tx, line_y), fitted(ship.get("name") or f"MMSI {mmsi}", big_font, room),
                       font=big_font, fill=PLATE_TEXT + (255,), anchor="lm")
             flag = flag_for(mmsi, flag_big)  # sits beside the country name
             for number, text in enumerate(describe(mmsi, ship, category)):
                 line_y += step
-                shift = flag.width + pad if flag and number == 0 else 0
+                shift = flag.width + ppad if flag and number == 0 else 0
                 if shift:
-                    overlay.paste(flag, (tx, line_y + round(2 * scale) - flag.height // 2))
-                draw.text((tx + shift, line_y + round(2 * scale)),
-                          fitted(text, small, room - shift), font=small,
+                    overlay.paste(flag, (tx, line_y + round(2 * ps) - flag.height // 2))
+                draw.text((tx + shift, line_y + round(2 * ps)),
+                          fitted(text, psmall, room - shift), font=psmall,
                           fill=PLATE_TEXT + (195,), anchor="lm")
+
+    # Back to the map layer for the nameplates. The footer and the list stay on
+    # their own layer, which goes on top of everything at the end.
+    front, overlay, draw = overlay, map_layer, map_draw
+    taken += covers
 
     # Nameplates: flag + name, edged in the ship's colour.
     named = [v for v in visible if v[4] and v[1].get("name")]
@@ -1724,7 +1808,10 @@ def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
         draw.text((tx, box[1] + h / 2), name, font=font,
                   fill=PLATE_TEXT + (255,), anchor="lm")
 
-    return Image.alpha_composite(image, overlay).convert("RGB")
+    for box in covers:  # nothing on the map layer may show through the footer or the list
+        overlay.paste((0, 0, 0, 0), tuple(int(round(v)) for v in box))
+    image = Image.alpha_composite(image, overlay)
+    return Image.alpha_composite(image, front).convert("RGB")
 
 
 PORTS = {}
@@ -2387,38 +2474,45 @@ def settings_window(start_after=True):
     root = tk.Tk()
     root.title("TransportFanatic settings")
     root.resizable(False, False)
-    body = ttk.Frame(root, padding=16)
-    body.grid()
+    # Two columns side by side and a strip along the bottom, so that the window
+    # also fits on a small laptop screen.
+    page = ttk.Frame(root, padding=16)
+    page.grid()
+    left, right, bottom = ttk.Frame(page), ttk.Frame(page), ttk.Frame(page)
+    left.grid(row=0, column=0, sticky="nw")
+    right.grid(row=0, column=1, sticky="nw", padx=(28, 0))
+    bottom.grid(row=1, column=0, columnspan=2, sticky="ew")
+    col = [left]  # the part of the window being filled in
     values, found, saved, row = {}, [], [False], [0]
 
     def heading(text):
-        ttk.Label(body, text=text, font=("", 10, "bold")).grid(
+        ttk.Label(col[0], text=text, font=("", 10, "bold")).grid(
             row=row[0], column=0, columnspan=3, sticky="w", pady=(12 if row[0] else 0, 4))
         row[0] += 1
 
     def label(text, note=""):
-        ttk.Label(body, text=text).grid(row=row[0], column=0, sticky="w", padx=(0, 12))
+        ttk.Label(col[0], text=text).grid(row=row[0], column=0, sticky="w", padx=(0, 12))
         if note:
-            ttk.Label(body, text=note, foreground="#666666").grid(
+            ttk.Label(col[0], text=note, foreground="#666666").grid(
                 row=row[0], column=2, sticky="w", padx=(8, 0))
 
     def entry(key, text, width=10, note=""):
         values[key] = tk.StringVar(value=shown(settings[key]))
         label(text, note)
-        ttk.Entry(body, textvariable=values[key], width=width).grid(
+        ttk.Entry(col[0], textvariable=values[key], width=width).grid(
             row=row[0], column=1, columnspan=2 if width > 12 else 1, sticky="w", pady=2)
         row[0] += 1
 
     def tick(key, text):
         values[key] = tk.BooleanVar(value=settings[key])
-        ttk.Checkbutton(body, text=text, variable=values[key]).grid(
+        ttk.Checkbutton(col[0], text=text, variable=values[key]).grid(
             row=row[0], column=0, columnspan=3, sticky="w", pady=1)
         row[0] += 1
 
     def choice(key, text, note=""):
         values[key] = tk.StringVar(value=settings[key])
         label(text, note)
-        ttk.Combobox(body, textvariable=values[key], values=CHOICES[key], width=10,
+        ttk.Combobox(col[0], textvariable=values[key], values=CHOICES[key], width=10,
                      state="readonly").grid(row=row[0], column=1, sticky="w", pady=2)
         row[0] += 1
 
@@ -2492,7 +2586,7 @@ def settings_window(start_after=True):
     # the place name and position that belong together: [name, latitude, longitude]
     looked_up = [settings["place"], shown(settings["latitude"]), shown(settings["longitude"])]
     label("Place")
-    search = ttk.Frame(body)
+    search = ttk.Frame(col[0])
     search.grid(row=row[0], column=1, columnspan=2, sticky="w", pady=2)
     box = ttk.Entry(search, textvariable=values["place"], width=48)
     box.grid(row=0, column=0)
@@ -2500,7 +2594,7 @@ def settings_window(start_after=True):
     ttk.Button(search, text="Find", command=find).grid(row=0, column=1, padx=(8, 0))
     row[0] += 1
     label("Matches")
-    matches = ttk.Combobox(body, values=[], width=60, state="readonly")
+    matches = ttk.Combobox(col[0], values=[], width=60, state="readonly")
     matches.grid(row=row[0], column=1, columnspan=2, sticky="w", pady=2)
     matches.bind("<<ComboboxSelected>>", pick)
     row[0] += 1
@@ -2510,14 +2604,17 @@ def settings_window(start_after=True):
 
     heading("Ships")
     entry("api_key", "AISStream key", width=44)
-    ttk.Label(body, text="Free at https://aisstream.io (sign in, then API keys). "
+    ttk.Label(col[0], text="Free at https://aisstream.io (sign in, then API keys). "
               "Without a key the map and planes still work.", foreground="#666666").grid(
         row=row[0], column=1, columnspan=2, sticky="w")
     row[0] += 1
     entry("ship_update_seconds", "Update every", note="seconds")
     entry("biggest_list", "List the largest", note="ships, with photos (0 = no list)")
     tick("highlight_biggest", "Gold outline on those ships on the map")
+    entry("biggest_list_size", "Size of the list", note="percent of normal (50 to 200)")
+    entry("ships_when_busy", "In busy places show", note="of the largest ships only (0 = show all)")
 
+    col[0], row[0] = right, 0
     heading("Planes")
     tick("planes", "Show planes")
     entry("plane_update_seconds", "Move every", note="seconds, when plugged in")
@@ -2531,17 +2628,24 @@ def settings_window(start_after=True):
     tick("chart_depth_contours", "Depth contour lines")
     tick("chart_seamarks", "Buoys, lights and harbour symbols")
 
+    heading("Screen")
+    entry("screen_size", "Resolution", note="auto, or for example 3440x1440")
+    entry("screen_inches", "Diagonal (inches)",
+          note="e.g. 27: text is then the same real size on any screen (0 = not given)")
+
     heading("Start-up")
     autostart = tk.BooleanVar(value=autostart_enabled())
-    ttk.Checkbutton(body, text="Start with the computer", variable=autostart).grid(
+    ttk.Checkbutton(col[0], text="Start with the computer", variable=autostart).grid(
         row=row[0], column=0, columnspan=3, sticky="w")
     row[0] += 1
 
+    col[0], row[0] = bottom, 0
     note = tk.StringVar(value="Running now." if is_running() else "Not running yet.")
-    ttk.Label(body, textvariable=note, foreground="#225588", wraplength=560).grid(
+    ttk.Label(col[0], textvariable=note, foreground="#225588", wraplength=900).grid(
         row=row[0], column=0, columnspan=3, sticky="w", pady=(12, 6))
     row[0] += 1
-    buttons = ttk.Frame(body)
+    buttons = ttk.Frame(col[0])
+    bottom.columnconfigure(0, weight=1)
     buttons.grid(row=row[0], column=0, columnspan=3, sticky="e")
     ttk.Button(buttons, text="Save and start", command=save).grid(row=0, column=0, padx=4)
     ttk.Button(buttons, text="Stop wallpaper", command=stop).grid(row=0, column=1, padx=4)

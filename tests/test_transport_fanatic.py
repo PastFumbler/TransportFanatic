@@ -212,6 +212,76 @@ def test_the_largest_ships_get_a_gold_outline_that_can_be_switched_off():
     assert gold_pixels(True, listed=0) == 0  # no list, nothing to pick out
 
 
+def test_a_length_that_cannot_be_true_is_ignored():
+    assert sw.true_length({"length": 400, "beam": 61}) == 400
+    assert sw.true_length({"length": 468, "beam": 9}) == 0    # a barge set up wrongly
+    assert sw.true_length({"length": 193, "beam": 11}) == 193  # a real coupled river convoy
+    assert sw.true_length({"length": 120}) == 120
+    assert sw.true_length({}) == 0
+
+
+def test_a_busy_place_shows_only_the_largest_ships():
+    def fleet(coloured, dots):
+        ships = [(n, {"length": 50 + n, "beam": 20}, 0, 0, "cargo") for n in range(coloured)]
+        return ships + [(1000 + n, {}, 0, 0, None) for n in range(dots)]
+
+    sw.use_settings(sw.clean_settings({"latitude": 34.7, "longitude": 33.5}))
+    quiet = fleet(sw.BUSY, 30)
+    assert sw.ships_to_show(quiet) == quiet                     # not busy: everything
+    shown = sw.ships_to_show(fleet(sw.BUSY + 60, 30))
+    assert len(shown) == 10 and all(v[4] for v in shown)        # busy: the ten largest
+    assert min(v[1]["length"] for v in shown) == 50 + sw.BUSY + 60 - 10
+    sw.use_settings(sw.clean_settings({"latitude": 34.7, "longitude": 33.5,
+                                       "ships_when_busy": 0}))
+    assert len(sw.ships_to_show(fleet(sw.BUSY + 60, 30))) == sw.BUSY + 90  # switched off
+    sw.use_settings(sw.clean_settings({"latitude": 34.7, "longitude": 33.5,
+                                       "ships_when_busy": 3, "biggest_list": 5}))
+    assert len(sw.ships_to_show(fleet(sw.BUSY + 60, 0))) == 5   # never fewer than the list holds
+
+
+def test_text_is_the_same_real_size_when_the_screen_diagonal_is_given():
+    def scale(size, inches=0):
+        sw.use_settings(sw.clean_settings({"latitude": 34.7, "longitude": 33.5,
+                                           "screen_size": size, "screen_inches": inches}))
+        return sw.ui_scale(sw.make_view())
+    assert scale("1920x1080") == 1.0 and scale("3840x2160") == 2.0  # by height when not given
+    assert scale("1920x1080", 24) == pytest.approx(1.0, abs=0.02)
+    assert scale("3440x1440", 34) == pytest.approx(1.19, abs=0.02)
+    assert scale("1920x1080", 13.3) == pytest.approx(1.80, abs=0.03)  # small sharp laptop screen
+    assert scale("1920x1080", 200) == 0.6                             # kept within reason
+
+
+def test_nothing_on_the_map_runs_across_the_list_of_largest_ships():
+    sw.use_settings(sw.clean_settings({"latitude": 34.7, "longitude": 33.5, "api_key": "x",
+                                       "ship_photos": False}))
+    view = sw.View(sw.area_around(34.7, 33.5, 40), 1280, 720)
+    ships, known = {}, {}
+    sw.handle_message(position(209000001, 34.7, 33.5, "BIG ONE"), ships, known)
+    sw.handle_message(static(209000001, 70), ships, known)
+    # a second ship sitting right under the list, with a trail running across it
+    south, west, north, east = view.bounds()
+    # (it ends in the list's right-hand margin, where the list itself draws nothing)
+    for step in range(6):
+        sw.handle_message(position(209000002, south + (north - south) * 0.10,
+                                   east - (east - west) * (0.3094 - step * 0.06), "UNDER"),
+                          ships, known)
+    sw.handle_message(static(209000002, 80), ships, known)
+    navy = Image.new("RGB", (1280, 720), sw.NAVY)
+    x, y = (round(v) for v in view.to_pixel(ships[209000002]["lat"], ships[209000002]["lon"]))
+    sw.use_settings(dict(sw.CFG, biggest_list=0))  # without the list the marker is there ...
+    assert sw.draw_wallpaper(navy, view, ships, "", [], []).getpixel((x, y)) == \
+        sw.CATEGORIES["tanker"]["colour"]
+    sw.use_settings(dict(sw.CFG, biggest_list=5))  # ... with it, only the list's dark background
+    assert max(sw.draw_wallpaper(navy, view, ships, "", [], []).getpixel((x, y))) < 60
+
+
+def test_every_map_style_on_offer_is_known():
+    assert set(sw.CHOICES["map_style"]) == set(sw.MAPS)
+    for style in sw.MAPS.values():
+        assert "{z}" in style["url"] and "{x}" in style["url"] and "{y}" in style["url"]
+        assert style["credit"]
+
+
 def test_planes_are_carried_along_their_course():
     plane = {"lat": 0.0, "lon": 0.0, "track": 90, "speed": 360}
     after = sw.moved(plane, 60)  # 360 knots for a minute = 6 nautical miles east
