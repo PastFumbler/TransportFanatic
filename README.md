@@ -17,6 +17,7 @@ Free, open source, for Windows and macOS. No account needed except a free AIS ke
 - **Arrowheads point along the course over ground** when a ship is making way (falling back to true heading). A ship at anchor or alongside is a round dot.
 - **Track lines** behind each tanker, cargo and passenger ship, from its last 30 reported positions.
 - **Nameplates with the flag of registry**, worked out from the MMSI's country digits (MID). Plates dodge each other in a crowded anchorage and join back to their ship with a leader line.
+- **The largest ships are picked out in gold** on the map (a thin gold ring and a gold-edged nameplate), so you can find the giants at a glance. Can be switched off.
 - **"Largest ships in view" panel** with, for each ship:
   - name, flag state and type
   - length × beam and current draught, in metres
@@ -132,6 +133,7 @@ Everything is stored in `settings.json` (run `--status` to see where), which you
 | `chart_depth_contours` | `true` | Depth contour lines |
 | `chart_seamarks` | `true` | Buoys, lights, harbour symbols |
 | `biggest_list` | `5` | How many of the largest ships to list, 0–8 |
+| `highlight_biggest` | `true` | A thin gold outline on the map around the ships in that list, which also get first pick of the name-plate spots |
 | `ship_photos` | `true` | Look up a photo for listed ships. Searches run in the background and never hold up the picture |
 | `use_vesselfinder` | `false` | Also try vesselfinder.com when the free sources have nothing. It has a photo of most ships and small boats (about nine in ten in testing, against one in three without it), but those photos are copyrighted: for your own desktop only, never for screenshots you publish |
 | `forget_after_minutes` | `20` | Drop a ship after this much silence |

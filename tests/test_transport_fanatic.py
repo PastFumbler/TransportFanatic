@@ -191,6 +191,27 @@ def test_wallpaper_draws_ships_and_planes_offline():
     assert len(image.getcolors(maxcolors=1 << 24)) > 5  # something was drawn on the navy
 
 
+def test_the_largest_ships_get_a_gold_outline_that_can_be_switched_off():
+    view = sw.View(sw.area_around(34.7, 33.5, 40), 1280, 720)
+    ships, known = {}, {}
+    for number in range(4):
+        mmsi = 209000001 + number
+        sw.handle_message(position(mmsi, 34.6 + number / 20, 33.3 + number / 10, f"SHIP {number}"),
+                          ships, known)
+        sw.handle_message(static(mmsi, 70), ships, known)
+    basemap = Image.new("RGB", (1280, 720), sw.NAVY)
+
+    def gold_pixels(on, listed=5):
+        sw.use_settings(sw.clean_settings({"latitude": 34.7, "longitude": 33.5, "api_key": "x",
+                                           "highlight_biggest": on, "biggest_list": listed}))
+        image = sw.draw_wallpaper(basemap, view, ships, "", [], [])
+        return sum(count for count, colour in image.getcolors(maxcolors=1 << 24)
+                   if colour == sw.GOLD)
+    assert gold_pixels(True) > 100
+    assert gold_pixels(False) == 0
+    assert gold_pixels(True, listed=0) == 0  # no list, nothing to pick out
+
+
 def test_planes_are_carried_along_their_course():
     plane = {"lat": 0.0, "lon": 0.0, "track": 90, "speed": 360}
     after = sw.moved(plane, 60)  # 360 knots for a minute = 6 nautical miles east

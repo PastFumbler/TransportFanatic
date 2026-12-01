@@ -83,6 +83,7 @@ DEFAULTS = {
     "forget_after_minutes": 20,  # drop a ship if it has been silent this long
     "trail_points": 30,          # how many past positions to keep per ship
     "biggest_list": 5,           # how many of the largest ships to list (0 = off)
+    "highlight_biggest": True,   # thin gold outline on those ships on the map
     "ship_photos": True,         # look up a photo for each listed ship
     "use_vesselfinder": False,   # if Wikimedia Commons has no photo, try vesselfinder.com
                                  # (those photos are copyrighted: private desktops only)
@@ -208,6 +209,7 @@ CATEGORIES = {
     "passenger": {"label": "Passenger", "colour": (58, 134, 255)},
 }
 OTHER_DOT = (238, 242, 246)
+GOLD = (255, 200, 40)
 OUTLINE = (8, 14, 24)
 PLATE_FILL = (10, 18, 30, 225)
 PLATE_TEXT = (236, 240, 245)
@@ -1502,9 +1504,17 @@ def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
             draw.line(points, fill=CATEGORIES[category]["colour"] + (150,),
                       width=max(1, round(2 * scale)))
 
-    # Markers: plain dots first so the named ships sit on top.
+    # The largest tankers, cargo and passenger ships in view: listed bottom right,
+    # and (if wanted) picked out on the map with a thin gold outline.
+    biggest = sorted((v for v in visible if v[4] and v[1].get("length")),
+                     key=lambda v: -v[1]["length"])[:CFG["biggest_list"]]
+    golden = {v[0] for v in biggest} if CFG["highlight_biggest"] else set()
+    rim = max(4, round(5 * scale))  # half of it shows outside the marker's own edge
+
+    # Markers: plain dots first so the named ships sit on top, the golden ones last.
     taken = []
-    for mmsi, ship, x, y, category in sorted(visible, key=lambda v: v[4] is not None):
+    for mmsi, ship, x, y, category in sorted(
+            visible, key=lambda v: (v[4] is not None, v[0] in golden)):
         if not category:
             r = 3 * scale
             draw.ellipse([x - r, y - r, x + r, y + r], fill=OTHER_DOT + (255,),
@@ -1519,9 +1529,14 @@ def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
                      (x + 0.75 * r * math.sin(a + 2.5), y - 0.75 * r * math.cos(a + 2.5)),
                      (x - 0.2 * r * math.sin(a), y + 0.2 * r * math.cos(a)),
                      (x + 0.75 * r * math.sin(a - 2.5), y - 0.75 * r * math.cos(a - 2.5))]
+            if mmsi in golden:
+                draw.line(shape + shape[:2], fill=GOLD + (255,), width=rim, joint="curve")
             draw.polygon(shape, fill=colour, outline=OUTLINE + (255,), width=line)
         else:
             r = 6 * scale
+            if mmsi in golden:
+                g = r + rim / 2
+                draw.ellipse([x - g, y - g, x + g, y + g], fill=GOLD + (255,))
             draw.ellipse([x - r, y - r, x + r, y + r], fill=colour,
                          outline=OUTLINE + (255,), width=line)
         taken.append((x - r, y - r, x + r, y + r))
@@ -1578,9 +1593,7 @@ def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
             draw.text((cx, fy + fh / 2), text, font=small, fill=PLATE_TEXT + (210,), anchor="lm")
         cx += width + pad * 3
 
-    # Bottom right: the largest tankers, cargo and passenger ships in view.
-    biggest = sorted((v for v in visible if v[4] and v[1].get("length")),
-                     key=lambda v: -v[1]["length"])[:CFG["biggest_list"]]
+    # Bottom right: the list of those largest ships.
     if biggest:
         row_h, thumb_w = round(114 * scale), round(150 * scale)
         thumb_h = row_h - pad * 2
@@ -1633,7 +1646,9 @@ def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
 
     # Nameplates: flag + name, edged in the ship's colour.
     named = [v for v in visible if v[4] and v[1].get("name")]
-    named.sort(key=lambda v: (v[1]["sog"] < 0.5, v[1]["name"]))
+    # The golden ships get the first pick of the free spots, so that in a crowded
+    # harbour the ones in the list are the ones that are sure to be named.
+    named.sort(key=lambda v: (v[0] not in golden, v[1]["sog"] < 0.5, v[1]["name"]))
     flag_h = round(12 * scale)
     bar = round(4 * scale)
     gap = round(14 * scale)
@@ -1663,18 +1678,20 @@ def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
             if overlaps(box, taken):
                 continue
             taken.append(box)
-            placed.append((box, x, y, colour, flag, flag_w, ship["name"], number >= 6))
+            placed.append((box, x, y, colour, flag, flag_w, ship["name"], number >= 6,
+                           mmsi in golden))
             break  # no free spot (a very crowded anchorage): marker only
 
-    for box, x, y, colour, flag, flag_w, name, far in placed:  # joining lines first
+    for box, x, y, colour, flag, flag_w, name, far, gold in placed:  # joining lines first
         if far:
             near = (min(max(x, box[0]), box[2]), min(max(y, box[1]), box[3]))
             draw.line([(x, y), near], fill=OUTLINE + (255,), width=line * 3)
             draw.line([(x, y), near], fill=colour, width=line)
-    for box, x, y, colour, flag, flag_w, name, far in placed:
+    for box, x, y, colour, flag, flag_w, name, far, gold in placed:
         h = box[3] - box[1]
         draw.rounded_rectangle(box, radius=round(4 * scale), fill=PLATE_FILL,
-                               outline=colour, width=line)
+                               outline=GOLD + (255,) if gold else colour,
+                               width=max(2, round(2 * scale)) if gold else line)
         draw.rectangle([box[0], box[1], box[0] + bar, box[3]], fill=colour)
         tx = box[0] + bar + pad
         if flag:
@@ -2475,6 +2492,7 @@ def settings_window(start_after=True):
     row[0] += 1
     entry("ship_update_seconds", "Update every", note="seconds")
     entry("biggest_list", "List the largest", note="ships, with photos (0 = no list)")
+    tick("highlight_biggest", "Gold outline on those ships on the map")
 
     heading("Planes")
     tick("planes", "Show planes")
