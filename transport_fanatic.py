@@ -33,6 +33,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -906,7 +907,7 @@ def build_land_map(view):
     if style == "dark":  # invert the greyscale map, then tint it navy
         grey = ImageOps.autocontrast(ImageOps.invert(crop.convert("L")), cutoff=1)
         crop = ImageOps.colorize(grey, NAVY, (150, 175, 200)).convert("RGB")
-    spare = cache.with_suffix(".tmp")
+    spare = cache.with_suffix(f".{threading.get_ident()}.tmp")
     crop.save(spare, "PNG")
     os.replace(spare, cache)  # never leaves a half-written map behind
     return crop
@@ -1007,7 +1008,7 @@ def fetch_planes(view):
     # distance from the centre to a corner, in nautical miles
     reach = 60 * math.hypot(north - lat, (east - lon) * math.cos(math.radians(lat)))
     reply = json.loads(download(
-        PLANES_URL.format(lat=lat, lon=lon, nm=min(250, math.ceil(reach * 1.05))), timeout=8))
+        PLANES_URL.format(lat=lat, lon=lon, nm=min(250, math.ceil(reach * 1.05))), timeout=12))
     planes = []
     for craft in reply.get("ac") or []:
         if craft.get("lat") is None or craft.get("lon") is None:
@@ -1590,14 +1591,25 @@ def handle_message(raw, ships, known):
     return True
 
 
+# How long to wait for the ship feed to accept a connection. The service opens
+# the line at once but can then take half a minute or more to answer (measured
+# at 24-45 seconds on 1 December 2026). Giving up sooner than it answers means
+# never getting through at all, however often one tries.
+FEED_PATIENCE = 120
+FEED_STAGGER = (0, 10)  # when each of the overlapping attempts starts, in seconds
+
+
 async def open_feed(subscription):
-    """Open the ship feed. The service often ignores a connection attempt, so two
+    """Open the ship feed. The service sometimes ignores a connection attempt, so two
     are started a few seconds apart and the first one to get through is kept."""
     import websockets
 
     async def attempt(delay):
         await asyncio.sleep(delay)
-        socket = await websockets.connect(STREAM_URL, open_timeout=20)
+        # Pings are relaxed too: a server this slow to answer must not be mistaken
+        # for a dead line, or a working feed would be dropped and queued for again.
+        socket = await websockets.connect(STREAM_URL, open_timeout=FEED_PATIENCE,
+                                          ping_interval=30, ping_timeout=90)
         try:
             await socket.send(subscription)  # must arrive within 3 seconds
         except BaseException:
@@ -1605,24 +1617,29 @@ async def open_feed(subscription):
             raise
         return socket
 
-    pending = {asyncio.create_task(attempt(delay)) for delay in (0, 4)}
+    pending = {asyncio.create_task(attempt(delay)) for delay in FEED_STAGGER}
     winner, error = None, OSError("no connection")
     try:
-        while pending and winner is None:
-            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
-                if task.exception() is not None:
-                    error = task.exception()
-                elif winner is None:
-                    winner = task.result()
-                else:
-                    await task.result().close()
-    finally:
-        for task in pending:
-            task.cancel()
-        for task in await asyncio.gather(*pending, return_exceptions=True):
-            if not isinstance(task, BaseException):  # finished just before the cancel
-                await task.close()
+        try:
+            while pending and winner is None:
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    if task.exception() is not None:
+                        error = task.exception()
+                    elif winner is None:
+                        winner = task.result()
+                    else:
+                        await task.result().close()
+        finally:
+            for task in pending:
+                task.cancel()
+            for task in await asyncio.gather(*pending, return_exceptions=True):
+                if not isinstance(task, BaseException):  # finished just before the cancel
+                    await task.close()
+    except BaseException:  # stopped while tidying up: do not leave the line open
+        if winner is not None:
+            await winner.close()
+        raise
     if winner is None:
         raise error
     return winner
@@ -1635,42 +1652,66 @@ async def listen(view, ships, known, state):
         "BoundingBoxes": [[[south, west], [north, east]]],
         "FilterMessageTypes": list(POSITION_TYPES) + ["ShipStaticData"],
     })
+    def say(status):
+        state["status"] = status
+        state["dirty"] = True
+        state["wake"].set()  # so the words change on screen now, planes or no planes
+
     failures = 0
     while True:
+        began, socket = time.time(), None
+        opening = asyncio.ensure_future(open_feed(subscription))
         try:
-            socket = await open_feed(subscription)
+            # Say on screen that the wait is the service's, not a fault here.
+            while not (await asyncio.wait([opening], timeout=15))[0]:
+                say(f"waiting for the ship feed to answer ({round(time.time() - began)} s so far)")
+            socket = opening.result()
             try:
-                state["status"] = ""
-                state["dirty"] = True
+                log(f"ship feed connected after {time.time() - began:.0f} s")
+                say("")
                 async for raw in socket:
+                    nobody = not ships
                     if handle_message(raw, ships, known):
                         state["ships_dirty"] = True
                         failures = 0
+                        if nobody:  # the first ship: draw it now, not at the next round
+                            state["wake"].set()
             finally:
                 await socket.close()
+            log("ship feed closed by the service")
         except Exception as error:  # dropped connection, no internet, sleep...
             log(f"connection lost: {error!r}")
+        finally:  # this job is being stopped: leave no attempt or open line behind
+            if not opening.done():
+                opening.cancel()
+                await asyncio.gather(opening, return_exceptions=True)
+            elif socket is None and not opening.cancelled() and opening.exception() is None:
+                await opening.result().close()
         failures += 1
-        state["status"] = "connecting to ship feed"
-        state["dirty"] = True
-        # Try again almost at once for the first ten minutes or so, then ease off.
-        await asyncio.sleep((2 if failures < 25 else 30) + random.uniform(0, 2))
+        say("connecting to ship feed")
+        # Try again almost at once at first, then ease off.
+        await asyncio.sleep((2 if failures < 8 else 30) + random.uniform(0, 2))
 
 
-async def map_loader(view, state, delay):
-    """Keeps trying for the map, or the chart layers still missing from it."""
+async def map_loader(view, state):
+    """Fetches the map, then keeps trying for it, or for the chart layers still
+    missing from it. Runs beside the ship and plane feeds, never ahead of them."""
+    delay = 0
     while True:
-        await asyncio.sleep(delay)
         try:
             picture, state["credits"], complete = await asyncio.to_thread(build_basemap, view)
             state["basemap"] = dimmed(picture)
             state["dirty"] = True
-            state["wake"].set()
             if complete:
                 return
+            delay = min(max(600, delay * 2), 3600)  # have a map; some chart layers to come
         except Exception as error:
-            log(f"map download failed again: {error!r}")
-        delay = min(delay * 2, 3600)
+            log(f"map download failed, plain background for now: {error!r}")
+            delay = min(max(60, delay * 2), 3600)
+        finally:
+            state["map_tried"].set()
+            state["wake"].set()
+        await asyncio.sleep(delay)
 
 
 async def ports_loader(state):
@@ -1691,29 +1732,56 @@ def plane_interval():
     return CFG["plane_update_seconds_on_battery"] if on_battery() else CFG["plane_update_seconds"]
 
 
+def plane_retry_seconds(error, misses, last_wait):
+    """How long to wait before asking for plane positions again after a failure.
+
+    misses is how many fetches in a row have failed, this one included. A timeout
+    or a dropped line is usually a passing hiccup, so the first two are retried
+    almost at once and the planes never visibly stop. Being told off for asking
+    too often (429), or a struggling server (5xx), means ask less often for a while."""
+    refused = isinstance(error, urllib.error.HTTPError) and (error.code == 429 or error.code >= 500)
+    if refused:
+        return min(300, max(30, last_wait * 2))
+    if misses <= 2 and last_wait <= 5:  # not while already easing off after a refusal
+        return 5
+    return min(120, max(15, last_wait * 2))
+
+
 async def plane_loop(view, state):
     """Fetches real aircraft positions now and then, moves the planes in between,
     and asks for a redraw each time."""
-    last_error, fixes, fixed_at, next_fetch, wait = "", [], 0.0, 0.0, 0
+    last_error, fixes, fixed_at, next_fetch, wait, misses = "", [], 0.0, 0.0, 0, 0
+    fetching = None  # the fetch under way, if any; the planes keep moving meanwhile
     while True:
-        now = time.time()
-        if now >= next_fetch:
+        if fetching is None and time.time() >= next_fetch:
+            # (if this job is stopped mid-fetch, the fetch just finishes unheard)
+            fetching = asyncio.ensure_future(asyncio.to_thread(fetch_planes, view))
+            fetching.add_done_callback(lambda done: done.cancelled() or done.exception())
+        if fetching is not None and fetching.done():
             try:
-                fixes = await asyncio.to_thread(fetch_planes, view)
-                fixed_at, last_error, wait = time.time(), "", 0
+                fixes = fetching.result()
+                fixed_at, last_error, wait, misses = time.time(), "", 0, 0
+                next_fetch = time.time() + max(CFG["plane_fetch_seconds"], plane_interval()) - 0.5
             except Exception as error:
-                # Asked too often (429) or unreachable: ask less often for a while.
-                wait = min(300, max(30, wait * 2))
+                misses += 1
+                wait = plane_retry_seconds(error, misses, wait)
+                # only the quick retries of a hiccup may come sooner than the usual round
+                next_fetch = time.time() + (wait if wait <= 5 else
+                                            max(wait, CFG["plane_fetch_seconds"]))
                 if repr(error) != last_error:  # log a fault once, not every few seconds
                     last_error = repr(error)
                     log(f"plane positions not available: {error!r}")
-            next_fetch = time.time() + max(CFG["plane_fetch_seconds"], plane_interval(), wait) - 0.5
+            fetching = None
         if time.time() - fixed_at > 120:
             fixes = []  # do not leave stale planes hanging in the sky
         state["planes"] = [moved(plane, time.time() - fixed_at) for plane in fixes]
         state["dirty"] = True
         state["wake"].set()
-        await asyncio.sleep(max(1, plane_interval()))
+        pause = max(1, plane_interval())
+        if fetching is None:
+            await asyncio.sleep(pause)
+        else:  # move on at the next round, or as soon as the answer is in
+            await asyncio.wait([fetching], timeout=pause)
 
 
 async def route_loop(state):
@@ -1750,6 +1818,10 @@ async def route_loop(state):
 
 async def redraw_loop(view, ships, known, state):
     flip, snapshot, snapped = 0, None, 0.0
+    try:  # hold the first picture for the map, so the desktop does not flash plain navy
+        await asyncio.wait_for(state["map_tried"].wait(), timeout=180)
+    except asyncio.TimeoutError:
+        pass
     while True:
         cutoff = time.time() - CFG["forget_after_minutes"] * 60
         for mmsi in [m for m, s in ships.items() if s["seen"] < cutoff]:
@@ -1758,8 +1830,11 @@ async def redraw_loop(view, ships, known, state):
 
         # Ships are redrawn at their own rate: the picture of them is only
         # refreshed every ship_update_seconds, however often the planes move.
+        state["wake"].clear()  # before looking, so a wake during the drawing is kept
         every = CFG["ship_update_seconds"]
-        if snapshot is None or (state["ships_dirty"] and time.time() - snapped >= every - 0.5):
+        first_ships = not snapshot and bool(ships)  # do not sit on the first arrivals
+        if snapshot is None or first_ships or (state["ships_dirty"]
+                                               and time.time() - snapped >= every - 0.5):
             state["ships_dirty"] = False
             snapshot = {m: dict(s, trail=list(s["trail"])) for m, s in ships.items()}
             snapped = time.time()
@@ -1787,7 +1862,6 @@ async def redraw_loop(view, ships, known, state):
             except (OSError, TypeError):
                 pass
         # With planes on, each new set of plane positions triggers the next redraw.
-        state["wake"].clear()
         try:
             await asyncio.wait_for(state["wake"].wait(),
                                    timeout=max(1.0, min(every, snapped + every - time.time())))
@@ -1823,7 +1897,7 @@ def make_view():
 def new_state(view):
     return {"dirty": True, "ships_dirty": True, "status": "", "credits": [],
             "basemap": Image.new("RGB", (view.width, view.height), NAVY),
-            "planes": [], "wake": asyncio.Event()}
+            "planes": [], "wake": asyncio.Event(), "map_tried": asyncio.Event()}
 
 
 def feed_jobs(view, ships, known, state):
@@ -1864,16 +1938,11 @@ async def wallpaper_session(stamp):
             old.unlink()
         except OSError:
             pass
-    jobs = [settings_watcher(stamp), redraw_loop(view, ships, known, state)]
+    # Map, ships and planes all start together and none waits for another: a new
+    # place needs a minute for its map, and the ship feed can take as long to answer.
+    jobs = [settings_watcher(stamp), redraw_loop(view, ships, known, state),
+            map_loader(view, state)]
     jobs += feed_jobs(view, ships, known, state)
-    try:
-        picture, state["credits"], complete = await asyncio.to_thread(build_basemap, view)
-        state["basemap"] = dimmed(picture)
-        if not complete:
-            jobs.append(map_loader(view, state, 600))
-    except Exception as error:
-        log(f"map download failed, plain background for now: {error!r}")
-        jobs.append(map_loader(view, state, 60))
     await run_jobs(jobs)
 
 
@@ -1898,12 +1967,12 @@ async def preview(seconds, output, apply):
     view = make_view()
     state = new_state(view)
     ships, known = {}, load_known()
-    try:
+    tasks = [asyncio.ensure_future(job) for job in feed_jobs(view, ships, known, state)]
+    try:  # the feeds connect while the map downloads
         picture, state["credits"], _ = await asyncio.to_thread(build_basemap, view)
         state["basemap"] = dimmed(picture)
     except Exception as error:
         print(f"The map could not be downloaded: {error!r}")
-    tasks = [asyncio.ensure_future(job) for job in feed_jobs(view, ships, known, state)]
     await asyncio.sleep(max(0, seconds))
     for task in tasks:
         task.cancel()

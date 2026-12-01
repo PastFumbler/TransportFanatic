@@ -92,6 +92,8 @@ It asks where you want to look, then starts the wallpaper and sets it to start a
 
 ### Get a ship key (free, two minutes)
 
+> **Heads-up:** AISStream has announced that it will shut down on 31 December 2026. Ships will stop appearing then unless another ship source has been added by that time; the chart and the aircraft are not affected.
+
 Ships come from AISStream, which wants a free key:
 
 1. Go to <https://aisstream.io> and sign in (GitHub or Google).
@@ -187,7 +189,7 @@ Then choose any wallpaper you like in your system settings.
 Look at `log.txt` in the data folder (`--status` shows where). The usual causes:
 
 - **No ships:** the key is missing or mistyped, or nobody has a receiver near that water.
-- **"connecting to ship feed" for a long time:** AISStream is busy. It keeps trying by itself.
+- **"waiting for the ship feed to answer":** normal for the first half minute or so. AISStream is slow to accept connections (24–45 seconds when measured in December 2026); the map and aircraft carry on meanwhile and the ships appear once it answers. If it goes on for many minutes the service is down; the program keeps trying by itself.
 - **Plain dark background:** the map could not be downloaded yet. It retries.
 
 ## Credits

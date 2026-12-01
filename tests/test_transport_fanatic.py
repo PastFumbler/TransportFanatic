@@ -194,6 +194,175 @@ def test_planes_are_carried_along_their_course():
     assert after["lon"] == pytest.approx(0.1, rel=0.01)
 
 
+# ------------------------------------------------- the feeds, side by side
+
+class FakeFeed:
+    """Stands in for the websockets module: a server that is slow to answer."""
+
+    def __init__(self, answer_after):
+        self.answer_after, self.asked, self.open, self.sent = answer_after, [], 0, []
+
+    async def connect(self, url, **options):
+        self.asked.append(options)
+        await sw.asyncio.sleep(self.answer_after)
+        self.open += 1
+        return self
+
+    async def send(self, text):
+        self.sent.append(text)
+
+    async def close(self):
+        self.open -= 1
+
+
+def test_the_ship_feed_is_given_time_to_answer(monkeypatch):
+    """The service takes 24-45 s to accept a connection; hanging up at 20 s never got through."""
+    assert sw.FEED_PATIENCE >= 90
+    fake = FakeFeed(answer_after=0.05)
+    monkeypatch.setitem(sw.sys.modules, "websockets", fake)
+    monkeypatch.setattr(sw, "FEED_STAGGER", (0, 0.01))
+    socket = sw.asyncio.run(sw.open_feed("subscribe"))
+    assert socket is fake
+    assert all(options["open_timeout"] == sw.FEED_PATIENCE for options in fake.asked)
+    assert "subscribe" in fake.sent
+    assert fake.open == 1  # the spare attempt was closed or never opened, not left hanging
+
+
+def test_a_slow_ship_feed_does_not_hold_up_the_planes(monkeypatch):
+    """Ships and planes are separate jobs: planes must arrive while the feed still waits."""
+    fake = FakeFeed(answer_after=30)  # never answers within this test
+    monkeypatch.setitem(sw.sys.modules, "websockets", fake)
+    monkeypatch.setattr(sw, "fetch_planes", lambda view: [
+        {"call": "TEST1", "type": "A320", "lat": 34.7, "lon": 33.5, "track": 90, "speed": 400}])
+    sw.use_settings(sw.clean_settings({"latitude": 34.7, "longitude": 33.5, "api_key": "x"}))
+
+    async def scene():
+        view = sw.View(sw.area_around(34.7, 33.5, 40), 320, 180)
+        state = sw.new_state(view)
+        tasks = [sw.asyncio.ensure_future(sw.listen(view, {}, {}, state)),
+                 sw.asyncio.ensure_future(sw.plane_loop(view, state))]
+        for _ in range(100):
+            await sw.asyncio.sleep(0.01)
+            if state["planes"]:
+                break
+        for task in tasks:
+            task.cancel()
+        await sw.asyncio.gather(*tasks, return_exceptions=True)
+        return state
+    state = sw.asyncio.run(scene())
+    assert len(state["planes"]) == 1
+    assert fake.asked and fake.open == 0  # the feed was still being waited for, and was let go
+
+
+def test_a_plane_hiccup_is_retried_at_once_but_a_refusal_backs_off():
+    timeout = TimeoutError("handshake timed out")
+    assert sw.plane_retry_seconds(timeout, 1, 0) == 5
+    assert sw.plane_retry_seconds(timeout, 2, 5) == 5
+    assert sw.plane_retry_seconds(timeout, 3, 5) == 15
+    assert sw.plane_retry_seconds(timeout, 9, 100) == 120
+    refused = sw.urllib.error.HTTPError("u", 429, "Too Many Requests", None, None)
+    assert sw.plane_retry_seconds(refused, 1, 0) == 30
+    assert sw.plane_retry_seconds(refused, 2, 30) == 60
+    assert sw.plane_retry_seconds(refused, 9, 200) == 300
+    assert sw.plane_retry_seconds(timeout, 2, 30) == 60  # no quick retry straight after a refusal
+
+
+def test_planes_keep_gliding_while_a_fetch_hangs(monkeypatch):
+    gate, calls = sw.threading.Event(), []
+
+    def fetch(view):
+        calls.append(1)
+        if len(calls) == 1:
+            return [{"call": "TEST1", "type": "A320", "lat": 34.7, "lon": 33.5, "track": 90,
+                     "speed": 3600}]
+        gate.wait(20)  # the second fetch hangs, like a connection that never answers
+        raise OSError("timed out")
+    monkeypatch.setattr(sw, "fetch_planes", fetch)
+    monkeypatch.setattr(sw, "plane_interval", lambda: 0.1)
+    sw.use_settings(dict(sw.clean_settings({"latitude": 34.7, "longitude": 33.5}),
+                         plane_fetch_seconds=0.1))
+
+    async def scene():
+        view = sw.View(sw.area_around(34.7, 33.5, 40), 320, 180)
+        state = sw.new_state(view)
+        task = sw.asyncio.ensure_future(sw.plane_loop(view, state))
+        try:
+            seen = []
+            for _ in range(60):  # up to 6 seconds
+                await sw.asyncio.sleep(0.1)
+                if len(calls) >= 2 and state["planes"]:
+                    seen.append(state["planes"][0]["lon"])
+                    if len(set(seen)) >= 2:
+                        break
+            return seen
+        finally:
+            gate.set()
+            task.cancel()
+            await sw.asyncio.gather(task, return_exceptions=True)
+    seen = sw.asyncio.run(scene())
+    assert len(calls) == 2 and len(set(seen)) >= 2 and seen[-1] > seen[0]
+
+
+def test_ships_and_planes_start_while_the_map_is_still_downloading(monkeypatch):
+    """The old order fetched the whole map before connecting to anything."""
+    gate, drawn, fetched = sw.threading.Event(), [], []
+
+    def slow_map(view):
+        gate.wait(20)
+        return Image.new("RGB", (view.width, view.height), sw.NAVY), ["map"], True
+    monkeypatch.setattr(sw, "build_basemap", slow_map)
+    monkeypatch.setattr(sw, "render_and_set", lambda *args, **more: drawn.append(1))
+    monkeypatch.setattr(sw, "fetch_planes", lambda view: fetched.append(1) or [])
+    fake = FakeFeed(answer_after=30)
+    monkeypatch.setitem(sw.sys.modules, "websockets", fake)
+    sw.use_settings(sw.clean_settings({"latitude": 34.7, "longitude": 33.5, "api_key": "x",
+                                       "screen_size": "320x200"}))
+
+    async def scene():
+        task = sw.asyncio.ensure_future(sw.wallpaper_session(sw.settings_stamp()))
+        try:
+            for _ in range(300):
+                await sw.asyncio.sleep(0.01)
+                if fake.asked and fetched:
+                    break
+            early = (bool(fake.asked), bool(fetched), len(drawn))
+            gate.set()  # the map arrives
+            for _ in range(500):
+                await sw.asyncio.sleep(0.01)
+                if drawn:
+                    break
+            return early
+        finally:
+            gate.set()
+            task.cancel()
+            await sw.asyncio.gather(task, return_exceptions=True)
+    feed_asked, planes_asked, drawn_before_map = sw.asyncio.run(scene())
+    assert feed_asked and planes_asked  # both under way before the map was there
+    assert drawn_before_map == 0        # and no plain picture flashed up meanwhile
+    assert drawn                        # then the first picture, once the map was in
+    assert fake.open == 0
+
+
+def test_the_map_loads_beside_the_feeds_and_a_failure_still_lets_drawing_start(monkeypatch):
+    calls = []
+
+    def build(view):
+        calls.append(view)
+        raise OSError("offline")
+    monkeypatch.setattr(sw, "build_basemap", build)
+
+    async def scene():
+        view = sw.View(sw.area_around(34.7, 33.5, 40), 320, 180)
+        state = sw.new_state(view)
+        task = sw.asyncio.ensure_future(sw.map_loader(view, state))
+        await sw.asyncio.wait_for(state["map_tried"].wait(), 5)
+        task.cancel()
+        await sw.asyncio.gather(task, return_exceptions=True)
+        return state
+    state = sw.asyncio.run(scene())
+    assert len(calls) == 1 and state["map_tried"].is_set()
+
+
 # ----------------------------------------------------------------- charts
 
 def test_calm_depth_colours_keep_the_see_through_parts():
