@@ -1,4 +1,4 @@
-# Ship Wallpaper
+# TransportFanatic
 
 **Your desktop, as a live traffic chart.** Pick any harbour, strait or coastline in the world and a radius. Your wallpaper becomes a nautical chart of that water with the ships that are really there right now, and the aircraft overhead, moving in near real time.
 
@@ -140,13 +140,13 @@ Everything is stored in `settings.json` (run `--status` to see where), which you
 The installer prints the full command for your computer. In short:
 
 ```
-ship_wallpaper.py --settings     open the settings window, then start
-ship_wallpaper.py --setup        ask the main settings in the terminal instead
-ship_wallpaper.py --start        start in the background
-ship_wallpaper.py --stop         stop
-ship_wallpaper.py --status       is it running, and where are its files
-ship_wallpaper.py --autostart on|off
-ship_wallpaper.py --preview 120 --place "Strait of Gibraltar" --radius-km 30 --output gib.jpg
+transport_fanatic.py --settings     open the settings window, then start
+transport_fanatic.py --setup        ask the main settings in the terminal instead
+transport_fanatic.py --start        start in the background
+transport_fanatic.py --stop         stop
+transport_fanatic.py --status       is it running, and where are its files
+transport_fanatic.py --autostart on|off
+transport_fanatic.py --preview 120 --place "Strait of Gibraltar" --radius-km 30 --output gib.jpg
 ```
 
 `--preview` watches for the given number of seconds and saves one picture without touching your wallpaper. That is how the screenshots on this page were made. Give it five minutes or more: ships only announce their name, type and size every six minutes.
@@ -165,18 +165,18 @@ ship_wallpaper.py --preview 120 --place "Strait of Gibraltar" --radius-km 30 --o
 Windows (PowerShell):
 
 ```powershell
-$app = "$env:LOCALAPPDATA\ShipWallpaper"
-& "$app\app\venv\Scripts\python.exe" "$app\app\ship_wallpaper.py" --stop
-& "$app\app\venv\Scripts\python.exe" "$app\app\ship_wallpaper.py" --autostart off
+$app = "$env:LOCALAPPDATA\TransportFanatic"
+& "$app\app\venv\Scripts\python.exe" "$app\app\transport_fanatic.py" --stop
+& "$app\app\venv\Scripts\python.exe" "$app\app\transport_fanatic.py" --autostart off
 Remove-Item $app -Recurse
 ```
 
 macOS (Terminal):
 
 ```bash
-APP="$HOME/Library/Application Support/ShipWallpaper"
-"$APP/app/venv/bin/python" "$APP/app/ship_wallpaper.py" --stop
-"$APP/app/venv/bin/python" "$APP/app/ship_wallpaper.py" --autostart off
+APP="$HOME/Library/Application Support/TransportFanatic"
+"$APP/app/venv/bin/python" "$APP/app/transport_fanatic.py" --stop
+"$APP/app/venv/bin/python" "$APP/app/transport_fanatic.py" --autostart off
 rm -rf "$APP"
 ```
 

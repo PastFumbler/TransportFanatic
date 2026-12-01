@@ -47,9 +47,9 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install -r requirements.txt
       - name: Screen and power checks
-        run: python -c "import ship_wallpaper as sw; print('screen', sw.screen_size()); print('on battery', sw.on_battery())"
+        run: python -c "import transport_fanatic as sw; print('screen', sw.screen_size()); print('on battery', sw.on_battery())"
       - name: Draw New York harbour and set it as the wallpaper
-        run: python ship_wallpaper.py --preview 60 --lat 40.58 --lon -74.02 --radius-km 24 --output out/wallpaper.jpg --apply
+        run: python transport_fanatic.py --preview 60 --lat 40.58 --lon -74.02 --radius-km 24 --output out/wallpaper.jpg --apply
       - name: Photograph the desktop (macOS)
         if: runner.os == 'macOS'
         run: |
@@ -64,7 +64,7 @@ jobs:
       - name: Show the log
         if: always()
         shell: bash
-        run: cat "$HOME/Library/Application Support/ShipWallpaper/log.txt" "$LOCALAPPDATA/ShipWallpaper/log.txt" 2>/dev/null || true
+        run: cat "$HOME/Library/Application Support/TransportFanatic/log.txt" "$LOCALAPPDATA/TransportFanatic/log.txt" 2>/dev/null || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -81,28 +81,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install
-        run: SHIPWALLPAPER_PYTHON=/usr/bin/python3 SHIPWALLPAPER_SOURCE="$PWD" SHIPWALLPAPER_NO_SETUP=1 bash install.sh
+        run: TRANSPORTFANATIC_PYTHON=/usr/bin/python3 TRANSPORTFANATIC_SOURCE="$PWD" TRANSPORTFANATIC_NO_SETUP=1 bash install.sh
       - name: Use what was installed
         run: |
-          APP="$HOME/Library/Application Support/ShipWallpaper/app"
+          APP="$HOME/Library/Application Support/TransportFanatic/app"
           "$APP/venv/bin/python" --version
-          "$APP/venv/bin/python" "$APP/ship_wallpaper.py" --version
-          "$APP/venv/bin/python" "$APP/ship_wallpaper.py" --autostart on
-          "$APP/venv/bin/python" "$APP/ship_wallpaper.py" --status
-          plutil -lint "$HOME/Library/LaunchAgents/io.github.ship-wallpaper.plist"
-          "$APP/venv/bin/python" "$APP/ship_wallpaper.py" --preview 20 --lat 40.58 --lon -74.02 --radius-km 24 --output out/installed.jpg --apply
+          "$APP/venv/bin/python" "$APP/transport_fanatic.py" --version
+          "$APP/venv/bin/python" "$APP/transport_fanatic.py" --autostart on
+          "$APP/venv/bin/python" "$APP/transport_fanatic.py" --status
+          plutil -lint "$HOME/Library/LaunchAgents/io.github.transportfanatic.plist"
+          "$APP/venv/bin/python" "$APP/transport_fanatic.py" --preview 20 --lat 40.58 --lon -74.02 --radius-km 24 --output out/installed.jpg --apply
       - name: Start and stop in the background
         run: |
-          APP="$HOME/Library/Application Support/ShipWallpaper/app"
-          printf '{"latitude": 40.58, "longitude": -74.02, "radius_km": 24}' > "$HOME/Library/Application Support/ShipWallpaper/settings.json"
-          "$APP/venv/bin/python" "$APP/ship_wallpaper.py" --start
+          APP="$HOME/Library/Application Support/TransportFanatic/app"
+          printf '{"latitude": 40.58, "longitude": -74.02, "radius_km": 24}' > "$HOME/Library/Application Support/TransportFanatic/settings.json"
+          "$APP/venv/bin/python" "$APP/transport_fanatic.py" --start
           sleep 45
-          "$APP/venv/bin/python" "$APP/ship_wallpaper.py" --status | tee status.txt
+          "$APP/venv/bin/python" "$APP/transport_fanatic.py" --status | tee status.txt
           grep -q "Running:    yes" status.txt
           screencapture -x out/desktop-background-run.png
-          "$APP/venv/bin/python" "$APP/ship_wallpaper.py" --stop
-          "$APP/venv/bin/python" "$APP/ship_wallpaper.py" --status | grep -q "Running:    no"
-          cat "$HOME/Library/Application Support/ShipWallpaper/log.txt"
+          "$APP/venv/bin/python" "$APP/transport_fanatic.py" --stop
+          "$APP/venv/bin/python" "$APP/transport_fanatic.py" --status | grep -q "Running:    no"
+          cat "$HOME/Library/Application Support/TransportFanatic/log.txt"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -120,21 +120,21 @@ jobs:
       - name: Install
         shell: powershell
         run: |
-          $env:SHIPWALLPAPER_SOURCE = $PWD
-          $env:SHIPWALLPAPER_NO_SETUP = '1'
+          $env:TRANSPORTFANATIC_SOURCE = $PWD
+          $env:TRANSPORTFANATIC_NO_SETUP = '1'
           .\install.ps1
       - name: Use what was installed
         shell: powershell
         run: |
-          $app = "$env:LOCALAPPDATA\ShipWallpaper\app"
-          & "$app\venv\Scripts\python.exe" "$app\ship_wallpaper.py" --version
-          & "$app\venv\Scripts\python.exe" "$app\ship_wallpaper.py" --autostart on
-          & "$app\venv\Scripts\python.exe" "$app\ship_wallpaper.py" --status
-          Set-Content "$env:LOCALAPPDATA\ShipWallpaper\settings.json" '{"latitude": 40.58, "longitude": -74.02, "radius_km": 24}' -Encoding ascii
-          & "$app\venv\Scripts\python.exe" "$app\ship_wallpaper.py" --start
+          $app = "$env:LOCALAPPDATA\TransportFanatic\app"
+          & "$app\venv\Scripts\python.exe" "$app\transport_fanatic.py" --version
+          & "$app\venv\Scripts\python.exe" "$app\transport_fanatic.py" --autostart on
+          & "$app\venv\Scripts\python.exe" "$app\transport_fanatic.py" --status
+          Set-Content "$env:LOCALAPPDATA\TransportFanatic\settings.json" '{"latitude": 40.58, "longitude": -74.02, "radius_km": 24}' -Encoding ascii
+          & "$app\venv\Scripts\python.exe" "$app\transport_fanatic.py" --start
           Start-Sleep -Seconds 45
-          $status = & "$app\venv\Scripts\python.exe" "$app\ship_wallpaper.py" --status
+          $status = & "$app\venv\Scripts\python.exe" "$app\transport_fanatic.py" --status
           $status
           if (-not ($status -match 'Running:    yes')) { throw 'the wallpaper did not stay running' }
-          & "$app\venv\Scripts\python.exe" "$app\ship_wallpaper.py" --stop
-          Get-Content "$env:LOCALAPPDATA\ShipWallpaper\log.txt"
+          & "$app\venv\Scripts\python.exe" "$app\transport_fanatic.py" --stop
+          Get-Content "$env:LOCALAPPDATA\TransportFanatic\log.txt"

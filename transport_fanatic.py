@@ -1,6 +1,6 @@
 """
-Ship Wallpaper
---------------
+TransportFanatic
+----------------
 A live desktop wallpaper for Windows and macOS. Pick any place in the world and
 a radius; the wallpaper becomes a nautical chart of that area with the ships
 (and, if you like, the planes) that are really there right now.
@@ -9,10 +9,10 @@ Tankers, cargo ships and passenger ships get a coloured marker and a small
 nameplate with their flag. Everything else is a plain dot.
 
 Everyday use:
-    python ship_wallpaper.py --settings     choose the place, radius, update rates
-    python ship_wallpaper.py --start        start it in the background
-    python ship_wallpaper.py --stop         stop it
-    python ship_wallpaper.py --help         everything else
+    python transport_fanatic.py --settings     choose the place, radius, update rates
+    python transport_fanatic.py --start        start it in the background
+    python transport_fanatic.py --stop         stop it
+    python transport_fanatic.py --help         everything else
 
 Settings live in settings.json in the data folder (see --status). Ships need a
 free API key from https://aisstream.io; planes and charts need nothing.
@@ -50,14 +50,14 @@ IS_MAC = sys.platform == "darwin"
 
 def _data_dir():
     """Where settings, the log and downloaded map pieces are kept."""
-    custom = os.environ.get("SHIPWALLPAPER_HOME")
+    custom = os.environ.get("TRANSPORTFANATIC_HOME")
     if custom:
         return Path(custom)
     if IS_WINDOWS:
-        return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ShipWallpaper"
+        return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "TransportFanatic"
     if IS_MAC:
-        return Path.home() / "Library" / "Application Support" / "ShipWallpaper"
-    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "ShipWallpaper"
+        return Path.home() / "Library" / "Application Support" / "TransportFanatic"
+    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "TransportFanatic"
 
 
 DATA_DIR = _data_dir()
@@ -343,7 +343,7 @@ GEOCODE_URL = "https://nominatim.openstreetmap.org/search?format=json&limit={lim
 PLANES_URL = "https://api.adsb.lol/v2/lat/{lat:.4f}/lon/{lon:.4f}/dist/{nm}"
 ROUTE_URL = "https://api.adsbdb.com/v0/callsign/{call}"
 ROUTES_FILE = DATA_DIR / "routes.json"
-USER_AGENT = f"ShipWallpaper/{__version__} (desktop wallpaper; +{PROJECT_URL})"
+USER_AGENT = f"TransportFanatic/{__version__} (desktop wallpaper; +{PROJECT_URL})"
 NAVY = (6, 16, 30)
 
 
@@ -614,8 +614,8 @@ def stop_background():
     return None
 
 
-AUTOSTART_NAME = "ShipWallpaper"
-MAC_AGENT = Path.home() / "Library" / "LaunchAgents" / "io.github.ship-wallpaper.plist"
+AUTOSTART_NAME = "TransportFanatic"
+MAC_AGENT = Path.home() / "Library" / "LaunchAgents" / "io.github.transportfanatic.plist"
 
 
 def autostart_enabled():
@@ -1939,7 +1939,7 @@ def setup_wizard():
         hint = f" [{default}]" if default not in ("", None) else ""
         return input(f"{question}{hint}: ").strip() or str(default if default is not None else "")
 
-    print("\nShip Wallpaper setup. Press Enter to keep the value in [brackets].\n")
+    print("\nTransportFanatic setup. Press Enter to keep the value in [brackets].\n")
     while True:
         text = ask("Place to watch (a port, a town, or 'latitude, longitude')", settings["place"])
         if not text:
@@ -1997,7 +1997,7 @@ def settings_window(start_after=True):
 
     settings = load_settings(use_env=False)
     root = tk.Tk()
-    root.title("Ship Wallpaper settings")
+    root.title("TransportFanatic settings")
     root.resizable(False, False)
     body = ttk.Frame(root, padding=16)
     body.grid()
@@ -2047,13 +2047,13 @@ def settings_window(start_after=True):
         try:
             found[:] = find_places(values["place"].get())
         except Exception as error:
-            messagebox.showerror("Ship Wallpaper", "Could not look that place up.\n"
+            messagebox.showerror("TransportFanatic", "Could not look that place up.\n"
                                  f"Check the internet connection.\n\n{error}")
             return False
         finally:
             root.config(cursor="")
         if not found:
-            messagebox.showinfo("Ship Wallpaper", "Nothing found by that name.\nTry another "
+            messagebox.showinfo("TransportFanatic", "Nothing found by that name.\nTry another "
                                 "spelling, a bigger town nearby, or type 'latitude, longitude'.")
             return False
         matches["values"] = [place["name"] for place in found]
@@ -2072,7 +2072,7 @@ def settings_window(start_after=True):
                    [values["latitude"].get(), values["longitude"].get()])
         if renamed or not has_place(new):
             if not typed:
-                messagebox.showinfo("Ship Wallpaper", "Type a place name and press Find.")
+                messagebox.showinfo("TransportFanatic", "Type a place name and press Find.")
                 return
             if not find():
                 return
@@ -2185,7 +2185,7 @@ def open_settings(start_after=True):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        prog="ship_wallpaper", description="Live ships, planes and nautical charts as your "
+        prog="transport_fanatic", description="Live ships, planes and nautical charts as your "
         "desktop wallpaper. With no options it runs the wallpaper (and asks for settings "
         "the first time).")
     add = parser.add_argument
@@ -2198,7 +2198,7 @@ def main(argv=None):
     add("--run", action="store_true", help="run in this process (what --start and autostart use)")
     add("--preview", type=float, metavar="SECONDS",
         help="watch for this long, save one picture to --output and stop")
-    add("--output", default="ship_wallpaper_preview.jpg", help="where --preview saves the picture")
+    add("--output", default="transport_fanatic_preview.jpg", help="where --preview saves the picture")
     add("--apply", action="store_true", help="with --preview: also set it as the wallpaper")
     add("--place", help="with --preview: a place name to use instead of the saved one")
     add("--lat", type=float, help="with --preview: latitude")
@@ -2207,7 +2207,7 @@ def main(argv=None):
     add("--size", help="with --preview: picture size, e.g. 1920x1080")
     add("--charts", choices=CHOICES["charts"], help="with --preview: chart source")
     add("--no-planes", action="store_true", help="with --preview: leave the planes out")
-    add("--version", action="version", version=f"Ship Wallpaper {__version__}")
+    add("--version", action="version", version=f"TransportFanatic {__version__}")
     args = parser.parse_args(argv)
 
     if args.setup:
@@ -2221,8 +2221,8 @@ def main(argv=None):
         except OSError as error:
             print(f"Could not change that: {error}")
             return 1
-        print("Ship Wallpaper will start with the computer." if args.autostart == "on"
-              else "Ship Wallpaper will no longer start with the computer.")
+        print("TransportFanatic will start with the computer." if args.autostart == "on"
+              else "TransportFanatic will no longer start with the computer.")
         return 0
     if args.stop:
         stopped = stop_background()
@@ -2233,7 +2233,7 @@ def main(argv=None):
         return 0
     if args.status:
         settings = load_settings()
-        print(f"Ship Wallpaper {__version__}")
+        print(f"TransportFanatic {__version__}")
         print("Running:    " + ("yes" if is_running() else "no"))
         print("Place:      " + (f"{settings['place'] or '(unnamed)'} ({settings['latitude']:.4f}, "
                                 f"{settings['longitude']:.4f}), radius {settings['radius_km']:g} km"
@@ -2273,7 +2273,7 @@ def main(argv=None):
         return 1
     lock = take_lock()
     if lock is None:
-        print("Ship Wallpaper is already running.")
+        print("TransportFanatic is already running.")
         return 0
     try:
         PID_FILE.write_text(str(os.getpid()))

@@ -5,7 +5,7 @@ import time
 import pytest
 from PIL import Image
 
-import ship_wallpaper as sw
+import transport_fanatic as sw
 
 
 @pytest.fixture(autouse=True)
@@ -310,7 +310,7 @@ def test_only_one_copy_can_hold_the_running_lock():
 
 def test_background_command_runs_this_script():
     command = sw.background_command()
-    assert command[1].endswith("ship_wallpaper.py") and command[2] == "--run"
+    assert command[1].endswith("transport_fanatic.py") and command[2] == "--run"
 
 
 def test_status_and_version_commands(capsys):
