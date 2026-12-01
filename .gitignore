@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+venv/
+.venv/
+out/
+ship_wallpaper_preview.*
+# Your own settings hold your API key: never commit them.
+settings.json

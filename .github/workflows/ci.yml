@@ -1,0 +1,131 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  # Tests that need no internet, on every system and on old and new Python.
+  tests:
+    name: Tests (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+        python: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -r requirements.txt pytest
+      - run: python -m pytest -v
+
+  # The real thing on a real desktop: download a map and chart, draw live
+  # planes (and ships, if the AISSTREAM_API_KEY secret is set), set it as the
+  # wallpaper and photograph the screen. Download the pictures from the run's
+  # "Artifacts" to see them.
+  desktop:
+    name: Wallpaper on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    env:
+      AISSTREAM_API_KEY: ${{ secrets.AISSTREAM_API_KEY }}
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt
+      - name: Screen and power checks
+        run: python -c "import ship_wallpaper as sw; print('screen', sw.screen_size()); print('on battery', sw.on_battery())"
+      - name: Draw New York harbour and set it as the wallpaper
+        run: python ship_wallpaper.py --preview 60 --lat 40.58 --lon -74.02 --radius-km 24 --output out/wallpaper.jpg --apply
+      - name: Photograph the desktop (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          sleep 8
+          screencapture -x out/desktop.png
+      - name: Photograph the desktop (Windows)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: |
+          Start-Sleep -Seconds 5
+          python -c "from PIL import ImageGrab; ImageGrab.grab().save('out/desktop.png')"
+      - name: Show the log
+        if: always()
+        shell: bash
+        run: cat "$HOME/Library/Application Support/ShipWallpaper/log.txt" "$LOCALAPPDATA/ShipWallpaper/log.txt" 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wallpaper-${{ matrix.os }}
+          path: out/
+
+  # The one-line installers, run from this checkout instead of from the internet.
+  installer-macos:
+    name: Installer on macOS (Apple's own Python)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install
+        run: SHIPWALLPAPER_PYTHON=/usr/bin/python3 SHIPWALLPAPER_SOURCE="$PWD" SHIPWALLPAPER_NO_SETUP=1 bash install.sh
+      - name: Use what was installed
+        run: |
+          APP="$HOME/Library/Application Support/ShipWallpaper/app"
+          "$APP/venv/bin/python" --version
+          "$APP/venv/bin/python" "$APP/ship_wallpaper.py" --version
+          "$APP/venv/bin/python" "$APP/ship_wallpaper.py" --autostart on
+          "$APP/venv/bin/python" "$APP/ship_wallpaper.py" --status
+          plutil -lint "$HOME/Library/LaunchAgents/io.github.ship-wallpaper.plist"
+          "$APP/venv/bin/python" "$APP/ship_wallpaper.py" --preview 20 --lat 40.58 --lon -74.02 --radius-km 24 --output out/installed.jpg --apply
+      - name: Start and stop in the background
+        run: |
+          APP="$HOME/Library/Application Support/ShipWallpaper/app"
+          printf '{"latitude": 40.58, "longitude": -74.02, "radius_km": 24}' > "$HOME/Library/Application Support/ShipWallpaper/settings.json"
+          "$APP/venv/bin/python" "$APP/ship_wallpaper.py" --start
+          sleep 45
+          "$APP/venv/bin/python" "$APP/ship_wallpaper.py" --status | tee status.txt
+          grep -q "Running:    yes" status.txt
+          screencapture -x out/desktop-background-run.png
+          "$APP/venv/bin/python" "$APP/ship_wallpaper.py" --stop
+          "$APP/venv/bin/python" "$APP/ship_wallpaper.py" --status | grep -q "Running:    no"
+          cat "$HOME/Library/Application Support/ShipWallpaper/log.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installer-macos
+          path: out/
+
+  installer-windows:
+    name: Installer on Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install
+        shell: powershell
+        run: |
+          $env:SHIPWALLPAPER_SOURCE = $PWD
+          $env:SHIPWALLPAPER_NO_SETUP = '1'
+          .\install.ps1
+      - name: Use what was installed
+        shell: powershell
+        run: |
+          $app = "$env:LOCALAPPDATA\ShipWallpaper\app"
+          & "$app\venv\Scripts\python.exe" "$app\ship_wallpaper.py" --version
+          & "$app\venv\Scripts\python.exe" "$app\ship_wallpaper.py" --autostart on
+          & "$app\venv\Scripts\python.exe" "$app\ship_wallpaper.py" --status
+          Set-Content "$env:LOCALAPPDATA\ShipWallpaper\settings.json" '{"latitude": 40.58, "longitude": -74.02, "radius_km": 24}' -Encoding ascii
+          & "$app\venv\Scripts\python.exe" "$app\ship_wallpaper.py" --start
+          Start-Sleep -Seconds 45
+          $status = & "$app\venv\Scripts\python.exe" "$app\ship_wallpaper.py" --status
+          $status
+          if (-not ($status -match 'Running:    yes')) { throw 'the wallpaper did not stay running' }
+          & "$app\venv\Scripts\python.exe" "$app\ship_wallpaper.py" --stop
+          Get-Content "$env:LOCALAPPDATA\ShipWallpaper\log.txt"
