@@ -30,7 +30,7 @@ Free, open source, for Windows and macOS. No account needed except a free AIS ke
 
 ### Aircraft (live ADS-B)
 
-- **Airborne aircraft over the area**, from the community feeders of [adsb.lol](https://adsb.lol). No key needed.
+- **Airborne aircraft over the area**, from the community feeders of [adsb.fi](https://adsb.fi), or of [adsb.lol](https://adsb.lol) when that one is not answering. No key needed.
 - **ICAO type designator beside each one** (`A20N`, `B77W`, `C208`, …) and **where it is flying from and to**: the flag of the country it left, an arrow, and the flag of the country it is bound for, from the flight number's usual route on [adsbdb](https://www.adsbdb.com).
 - Icons are turned to the aircraft's track and **glide between fixes**: positions are fetched every 15 seconds and each aircraft is carried along its own track at its own ground speed in between.
 - Drawn see-through and underneath the ships, so the shipping stays readable.
@@ -204,7 +204,7 @@ Look at `log.txt` in the data folder (`--status` shows where). The usual causes:
 
 ## Credits
 
-Map © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, SRTM; map style © [OpenTopoMap](https://opentopomap.org) (CC-BY-SA). The atlas, satellite, ocean and natgeo styles: © [Esri](https://www.esri.com) and its data providers (Maxar, Earthstar Geographics, GEBCO, NOAA, Garmin, National Geographic). Charts: NOAA Office of Coast Survey; EMODnet Bathymetry Consortium; GEBCO Compilation Group; [OpenSeaMap](https://www.openseamap.org) contributors. Ships: [aisstream.io](https://aisstream.io). Aircraft: [adsb.lol](https://adsb.lol) (ODbL) and [adsbdb.com](https://www.adsbdb.com). Ship photos: [Wikimedia Commons](https://commons.wikimedia.org) and [Wikidata](https://www.wikidata.org); optionally [VesselFinder](https://www.vesselfinder.com). Port names: UN/LOCODE. Flags: [flagcdn.com](https://flagcdn.com).
+Map © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, SRTM; map style © [OpenTopoMap](https://opentopomap.org) (CC-BY-SA). The atlas, satellite, ocean and natgeo styles: © [Esri](https://www.esri.com) and its data providers (Maxar, Earthstar Geographics, GEBCO, NOAA, Garmin, National Geographic). Charts: NOAA Office of Coast Survey; EMODnet Bathymetry Consortium; GEBCO Compilation Group; [OpenSeaMap](https://www.openseamap.org) contributors. Ships: [aisstream.io](https://aisstream.io). Aircraft: [adsb.fi](https://adsb.fi), [adsb.lol](https://adsb.lol) (ODbL) and [adsbdb.com](https://www.adsbdb.com). Ship photos: [Wikimedia Commons](https://commons.wikimedia.org) and [Wikidata](https://www.wikidata.org); optionally [VesselFinder](https://www.vesselfinder.com). Port names: UN/LOCODE. Flags: [flagcdn.com](https://flagcdn.com).
 
 The screenshots and GIFs on this page contain map, chart and photo material from those sources, which stays under its own terms and is not covered by this project's licence. The ship photos in them are from [Wikimedia Commons](https://commons.wikimedia.org), cropped to fit:
 

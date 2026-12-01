@@ -649,6 +649,32 @@ def test_a_slow_ship_feed_does_not_hold_up_the_planes(monkeypatch):
     assert fake.asked and fake.open == 0  # the feed was still being waited for, and was let go
 
 
+def test_planes_come_from_the_spare_source_when_the_first_refuses(monkeypatch):
+    """One source running out of its daily allowance must not empty the sky."""
+    asked = []
+
+    def download(url, timeout=25):
+        asked.append(url)
+        if "adsb.fi" in url:
+            raise sw.urllib.error.HTTPError(url, 429, "Too Many Requests", {}, None)
+        return json.dumps({"ac": [{"flight": "TEST1 ", "t": "A320", "lat": 34.7, "lon": 33.5,
+                                   "track": 90, "gs": 400, "alt_baro": 30000}]}).encode()
+    monkeypatch.setattr(sw, "download", download)
+    monkeypatch.setattr(sw, "log", lambda message: None)
+    monkeypatch.setattr(sw, "PLANE_SOURCE", [0])
+    view = sw.View(sw.area_around(34.7, 33.5, 40), 320, 180)
+    assert [plane["call"] for plane in sw.fetch_planes(view)] == ["TEST1"]
+    assert ["adsb.fi" in url for url in asked] == [True, False]
+    sw.fetch_planes(view)  # the one that answered is asked first from now on
+    assert len(asked) == 3 and "adsb.lol" in asked[2]
+
+    def nobody(url, timeout=25):
+        raise TimeoutError("no answer")
+    monkeypatch.setattr(sw, "download", nobody)
+    with pytest.raises(TimeoutError):
+        sw.fetch_planes(view)
+
+
 def test_a_plane_hiccup_is_retried_at_once_but_a_refusal_backs_off():
     timeout = TimeoutError("handshake timed out")
     assert sw.plane_retry_seconds(timeout, 1, 0) == 5

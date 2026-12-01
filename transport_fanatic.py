@@ -374,9 +374,15 @@ SEAMARK_URL = "https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png"
 # Place names -> coordinates, from OpenStreetMap's Nominatim. Only asked when
 # you press Find in the settings.
 GEOCODE_URL = "https://nominatim.openstreetmap.org/search?format=json&limit={limit}&q={query}"
-# Free aircraft data: live positions and aircraft types from adsb.lol, and the
-# usual route for a flight number from adsbdb.com (used for the destination flag).
-PLANES_URL = "https://api.adsb.lol/v2/lat/{lat:.4f}/lon/{lon:.4f}/dist/{nm}"
+# Free aircraft data: live positions and aircraft types from adsb.fi or adsb.lol
+# (the same kind of reply from both), and the usual route for a flight number from
+# adsbdb.com (used for the destination flag). adsb.lol answers only 500 times a
+# day, far fewer than a day of plane fetches, so it is the spare and not the first.
+PLANE_SOURCES = (
+    ("adsb.fi", "https://opendata.adsb.fi/api/v3/lat/{lat:.4f}/lon/{lon:.4f}/dist/{nm}"),
+    ("adsb.lol", "https://api.adsb.lol/v2/lat/{lat:.4f}/lon/{lon:.4f}/dist/{nm}"),
+)
+PLANE_SOURCE = [0]  # which of them answered last, and so is asked first
 ROUTE_URL = "https://api.adsbdb.com/v0/callsign/{call}"
 ROUTES_FILE = DATA_DIR / "routes.json"
 USER_AGENT = f"TransportFanatic/{__version__} (desktop wallpaper; +{PROJECT_URL})"
@@ -1067,14 +1073,32 @@ PLANE_SHAPE = ((0, -1.0), (0.17, -0.4), (1.0, 0.25), (1.0, 0.45), (0.17, 0.2), (
 PLANE_COLOUR = (255, 205, 60)
 
 
+def ask_plane_sources(lat, lon, nm):
+    """The reply of the first plane source that answers, starting with the one
+    that answered last time. If none does, the first one's error is raised."""
+    first_error = None
+    for step in range(len(PLANE_SOURCES)):
+        which = (PLANE_SOURCE[0] + step) % len(PLANE_SOURCES)
+        name, url = PLANE_SOURCES[which]
+        try:
+            reply = json.loads(download(url.format(lat=lat, lon=lon, nm=nm), timeout=12))
+        except Exception as error:
+            first_error = first_error or error
+            continue
+        if which != PLANE_SOURCE[0]:
+            log(f"{PLANE_SOURCES[PLANE_SOURCE[0]][0]} is not answering: planes now from {name}")
+            PLANE_SOURCE[0] = which
+        return reply
+    raise first_error
+
+
 def fetch_planes(view):
     """Aircraft currently in the air over the area on screen."""
     south, west, north, east = view.bounds()
     lat, lon = (south + north) / 2, (west + east) / 2
     # distance from the centre to a corner, in nautical miles
     reach = 60 * math.hypot(north - lat, (east - lon) * math.cos(math.radians(lat)))
-    reply = json.loads(download(
-        PLANES_URL.format(lat=lat, lon=lon, nm=min(250, math.ceil(reach * 1.05))), timeout=12))
+    reply = ask_plane_sources(lat, lon, min(250, math.ceil(reach * 1.05)))
     planes = []
     for craft in reply.get("ac") or []:
         if craft.get("lat") is None or craft.get("lon") is None:
@@ -1688,7 +1712,7 @@ def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
     if CFG["api_key"]:
         credits.append("ships: aisstream.io")
     if CFG["planes"]:
-        credits.append("planes: adsb.lol, adsbdb.com")
+        credits.append(f"planes: {PLANE_SOURCES[PLANE_SOURCE[0]][0]}, adsbdb.com")
     if CFG["ship_photos"] and CFG["biggest_list"]:
         credits.append("photos: Wikimedia Commons"
                        + (", VesselFinder" if CFG["use_vesselfinder"] else ""))
