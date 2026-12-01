@@ -13,9 +13,9 @@ Free, open source, for Windows and macOS. No account needed except a free AIS ke
 ### Ships (live AIS)
 
 - **Every vessel transmitting AIS in your area**, Class A and Class B, from the [AISStream](https://aisstream.io) network of shore receivers.
-- **Colour by type**: tankers red, cargo green, passenger blue (AIS type codes 80–89, 70–79 and 60–69). Tugs, pilots, fishing boats, yachts and everything else are small white dots.
+- **Colour by type**: tankers red, cargo green, passenger blue (AIS type codes 80–89, 70–79 and 60–69). Tugs, pilots, fishing boats, yachts and everything else are small white dots, with no arrow, track or nameplate.
 - **Arrowheads point along the course over ground** when a ship is making way (falling back to true heading). A ship at anchor or alongside is a round dot.
-- **Track lines** behind each ship, from its last 30 reported positions.
+- **Track lines** behind each tanker, cargo and passenger ship, from its last 30 reported positions.
 - **Nameplates with the flag of registry**, worked out from the MMSI's country digits (MID). Plates dodge each other in a crowded anchorage and join back to their ship with a leader line.
 - **"Largest ships in view" panel** with, for each ship:
   - name, flag state and type
@@ -28,7 +28,7 @@ Free, open source, for Windows and macOS. No account needed except a free AIS ke
 
 ### Aircraft (live ADS-B)
 
-- **Every airborne aircraft over the area**, from the community feeders of [adsb.lol](https://adsb.lol). No key needed.
+- **Airborne aircraft over the area**, from the community feeders of [adsb.lol](https://adsb.lol). No key needed.
 - **ICAO type designator beside each one** (`A20N`, `B77W`, `C208`, …) and the **flag of the country it is flying to**, from the flight number's usual route on [adsbdb](https://www.adsbdb.com).
 - Icons are turned to the aircraft's track and **glide between fixes**: positions are fetched every 15 seconds and each aircraft is carried along its own track at its own ground speed in between.
 - Drawn see-through and underneath the ships, so the shipping stays readable.
@@ -73,22 +73,22 @@ All of these are the program's own output at 1920×1080, captured on 1 December 
 Press **Start**, type **PowerShell**, open it, paste this line and press Enter:
 
 ```powershell
-irm https://raw.githubusercontent.com/PastFumbler/ship-wallpaper/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/PastFumbler/TransportFanatic/main/install.ps1 | iex
 ```
 
 It fetches Python through Windows' own installer (winget) if you do not have it, opens the settings window, and sets the wallpaper to start with Windows. No administrator rights needed.
 
-Prefer clicking? Download the [ZIP](https://github.com/PastFumbler/ship-wallpaper/archive/refs/heads/main.zip), unzip it and double-click **install.bat**.
+Prefer clicking? Download the [ZIP](https://github.com/PastFumbler/TransportFanatic/archive/refs/heads/main.zip), unzip it and double-click **install.bat**.
 
 ### macOS
 
 Open **Terminal** (Cmd+Space, type "Terminal"), paste this line and press Return:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/PastFumbler/ship-wallpaper/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/PastFumbler/TransportFanatic/main/install.sh | bash
 ```
 
-It asks where you want to look, then starts the wallpaper and sets it to start at login. It uses the Python that comes with Apple's developer tools; if macOS offers to install those, say yes and run the line again.
+It asks where you want to look, then starts the wallpaper and sets it to start at login. It uses the newest working Python 3 it finds, or the one that comes with Apple's developer tools; if macOS offers to install those, say yes and run the line again.
 
 ### Get a ship key (free, two minutes)
 
@@ -112,7 +112,7 @@ Everything is stored in `settings.json` (run `--status` to see where), which you
 |---|---|---|
 | `place` | | The name you searched for |
 | `latitude`, `longitude` | | Centre of the map |
-| `radius_km` | `40` | Distance from the centre to the nearest screen edge, 1–500 km |
+| `radius_km` | `40` | Distance from the centre to the nearest screen edge, 1–500 km. Aircraft are only available within 250 nautical miles (about 460 km) of the centre, so above roughly 225 km the outer parts of the screen show none |
 | `api_key` | | Your AISStream key |
 | `ship_update_seconds` | `60` | How often ship positions are redrawn |
 | `planes` | `true` | Show aircraft |
@@ -131,7 +131,7 @@ Everything is stored in `settings.json` (run `--status` to see where), which you
 | `ship_photos` | `true` | Look up a photo for listed ships |
 | `use_vesselfinder` | `false` | Also try vesselfinder.com for photos. Those are copyrighted: private desktops only |
 | `forget_after_minutes` | `20` | Drop a ship after this much silence |
-| `trail_points` | `30` | Length of the track line behind each ship |
+| `trail_points` | `30` | Length of the track line behind each coloured ship |
 | `pause_drawing_on_battery` | `false` | Only redraw while plugged in |
 | `screen_size` | `auto` | Or a fixed size such as `2560x1440` |
 
@@ -157,7 +157,8 @@ ship_wallpaper.py --preview 120 --place "Strait of Gibraltar" --radius-km 30 --o
 - **Types are coarse.** AIS only says "cargo", so a container ship and a bulk carrier look the same; a cruise ship and a ferry are both "passenger".
 - **It is light.** One small Python process. The map is downloaded once per place and kept. On battery, aircraft update less often by themselves.
 - **macOS** sets the picture on every screen for the Space you are in. Aircraft move every 15 seconds by default there, because macOS fades between wallpapers.
-- **Privacy.** The only things sent anywhere are the map area you chose (to the chart, ship and aircraft services) and the place name you search for (to OpenStreetMap). No analytics, no account.
+- **Privacy.** No analytics, no account. The program talks only to the services listed under Credits: the map area you chose goes to the map, chart, ship and aircraft services; the IMO numbers of the listed ships go to Wikimedia Commons to find photos (turn `ship_photos` off to skip this); flight numbers go to adsbdb for destinations; the place name you search for goes to OpenStreetMap; your AIS key goes to AISStream. Each of them sees your IP address.
+- **The date line.** A view that crosses 180° longitude (Fiji, the Aleutians) shows ships and aircraft on one side of the line only.
 
 ## Uninstall
 
@@ -191,10 +192,26 @@ Look at `log.txt` in the data folder (`--status` shows where). The usual causes:
 
 ## Credits
 
-Map © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, SRTM; map style © [OpenTopoMap](https://opentopomap.org) (CC-BY-SA). Charts: NOAA Office of Coast Survey; EMODnet Bathymetry Consortium; GEBCO Compilation Group; [OpenSeaMap](https://www.openseamap.org) contributors. Ships: [aisstream.io](https://aisstream.io). Aircraft: [adsb.lol](https://adsb.lol) (ODbL) and [adsbdb.com](https://www.adsbdb.com). Ship photos in the screenshots: [Wikimedia Commons](https://commons.wikimedia.org), under each photo's own free licence. Port names: UN/LOCODE. Flags: [flagcdn.com](https://flagcdn.com).
+Map © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, SRTM; map style © [OpenTopoMap](https://opentopomap.org) (CC-BY-SA). Charts: NOAA Office of Coast Survey; EMODnet Bathymetry Consortium; GEBCO Compilation Group; [OpenSeaMap](https://www.openseamap.org) contributors. Ships: [aisstream.io](https://aisstream.io). Aircraft: [adsb.lol](https://adsb.lol) (ODbL) and [adsbdb.com](https://www.adsbdb.com). Port names: UN/LOCODE. Flags: [flagcdn.com](https://flagcdn.com).
+
+The screenshots and GIFs on this page contain map, chart and photo material from those sources, which stays under its own terms and is not covered by this project's licence. The ship photos in them are from [Wikimedia Commons](https://commons.wikimedia.org), cropped to fit:
+
+| Ship in the screenshot | Photo | Author | Licence |
+|---|---|---|---|
+| MSC Lirica | [Croisiére MSC LIRICA à quai à casablanca](https://commons.wikimedia.org/wiki/File:Croisi%C3%A9re_MSC_LIRICA_%C3%A0_quai_%C3%A0_casablanca.jpg) | Farid mernissi | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| Attila | [Navire BIRTE au port de Casablanca](https://commons.wikimedia.org/wiki/File:Navire_BIRTE_au_port_de_Casablanca.jpg) | Farid mernissi | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| Carmelia | [General cargo ships 'Mick' and 'Türk Yildizi-4' in the port of Haifa](https://commons.wikimedia.org/wiki/File:General_cargo_ships_%27Mick%27_(dship_Carriers)_and_%27T%C3%BCrk_Yildizi-4%27_in_the_port_of_Haifa,_Israel_-_2023-03-11_(DSC1193).jpg) | DmitTrix | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| MSC Juliana III | [Cargo ship approaching to Puerto Rico 2019-10-27](https://commons.wikimedia.org/wiki/File:Cargo_ship_approaching_to_Puerto_Rico_2019-10-27.jpg) | Alexey Komarov | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| Ever Aeon | [Container ship Ever Aeon, Burchardkai, Hamburg](https://commons.wikimedia.org/wiki/File:Container_ship_Ever_Aeon_-_IMO9943279_-_moored_at_Container_Terminal_Burchardkai,_Hamburg-9456.jpg) | Raimond Spekking | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| Michalis Jr | [Bao May, Mississippihaven, Port of Rotterdam](https://commons.wikimedia.org/wiki/File:Bao_May_(ship,_2010)_IMO_9410155,_Mississippihaven,_Port_of_Rotterdam_pic1.JPG) | Alf van Beem | Public domain |
+| MSC Madhu B | [MSC MADHU B](https://commons.wikimedia.org/wiki/File:MSC_MADHU_B_(41037199431).jpg) | kees torn | [CC BY-SA 2.0](https://creativecommons.org/licenses/by-sa/2.0/) |
+| Stena Hollandica | [Breakfast on the Stena Hollandica](https://commons.wikimedia.org/wiki/File:Breakfast_on_the_Stena_Hollandica_(11355376793).jpg) | Clay Gilliland | [CC BY-SA 2.0](https://creativecommons.org/licenses/by-sa/2.0/) |
+| Queen Victoria | [Cunard Queen Victoria in Lahaina, Hawaii](https://commons.wikimedia.org/wiki/File:2016-02-13_Cunard_Queen_Victoria_in_Lahaina_Hawaii.jpg) | Gary Bembridge | [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) |
+
+The program finds a photo by the ship's IMO number, so now and then the picture shows the ship under an earlier name, or sharing the frame with another.
 
 Please be gentle with these free services: the defaults already are.
 
 ## Licence
 
-[MIT](LICENSE).
+[MIT](LICENSE) for the program itself.

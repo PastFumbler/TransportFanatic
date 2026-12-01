@@ -1,6 +1,6 @@
 # Ship Wallpaper installer for Windows.
 #
-#   irm https://raw.githubusercontent.com/PastFumbler/ship-wallpaper/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/PastFumbler/TransportFanatic/main/install.ps1 | iex
 #
 # Puts the program in %LOCALAPPDATA%\ShipWallpaper\app with its own private
 # Python packages, opens the settings window, and starts the wallpaper.
@@ -8,7 +8,7 @@
 
 function Install-ShipWallpaper {
     $ErrorActionPreference = 'Stop'
-    $repo = 'PastFumbler/ship-wallpaper'
+    $repo = 'PastFumbler/TransportFanatic'
     $raw = "https://raw.githubusercontent.com/$repo/main"
     $app = Join-Path $env:LOCALAPPDATA 'ShipWallpaper\app'
     $script = Join-Path $app 'ship_wallpaper.py'
@@ -24,7 +24,9 @@ function Install-ShipWallpaper {
         $found = @()
         foreach ($name in 'python', 'python3') {
             $command = Get-Command $name -ErrorAction SilentlyContinue
-            if ($command) { $found += $command.Source }
+            # Python from the Microsoft Store is skipped: Windows hides the folders it
+            # creates, so the private package folder below would not be found again.
+            if ($command -and $command.Source -notlike '*\WindowsApps\*') { $found += $command.Source }
         }
         $found += Get-ChildItem "$env:LOCALAPPDATA\Programs\Python\Python3*\python.exe" -ErrorAction SilentlyContinue |
             Sort-Object FullName -Descending | ForEach-Object { $_.FullName }
@@ -63,6 +65,9 @@ function Install-ShipWallpaper {
 
     if (-not (Test-Path $venvPython)) {
         & $python -m venv (Join-Path $app 'venv')
+    }
+    if (-not (Test-Path $venvPython)) {
+        throw 'Python could not create its private folder. Install Python from https://www.python.org/downloads/ and run this again.'
     }
     & $venvPython -m pip install --quiet --disable-pip-version-check --upgrade pillow websockets
     if ($LASTEXITCODE -ne 0) { throw 'The Python packages could not be installed.' }

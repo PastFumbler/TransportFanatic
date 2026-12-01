@@ -29,6 +29,9 @@ jobs:
   # "Artifacts" to see them.
   desktop:
     name: Wallpaper on ${{ matrix.os }}
+    # These jobs download real maps from free services, so they run on pushes to
+    # main and when started by hand, not on every pull request.
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -71,6 +74,9 @@ jobs:
   # The one-line installers, run from this checkout instead of from the internet.
   installer-macos:
     name: Installer on macOS (Apple's own Python)
+    # These jobs download real maps from free services, so they run on pushes to
+    # main and when started by hand, not on every pull request.
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -105,6 +111,9 @@ jobs:
 
   installer-windows:
     name: Installer on Windows
+    # These jobs download real maps from free services, so they run on pushes to
+    # main and when started by hand, not on every pull request.
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

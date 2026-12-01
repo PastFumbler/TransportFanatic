@@ -14,6 +14,7 @@ def offline(monkeypatch):
     def refuse(url, timeout=25):
         raise OSError("offline in tests")
     monkeypatch.setattr(sw, "download", refuse)
+    monkeypatch.setattr(sw.time, "sleep", lambda seconds: None)  # no waiting between retries
     sw.use_settings(sw.clean_settings({"latitude": 34.7, "longitude": 33.5}))
     yield
 
@@ -60,6 +61,31 @@ def test_key_can_come_from_the_environment(monkeypatch):
     sw.save_settings(sw.clean_settings({}))
     monkeypatch.setenv("AISSTREAM_API_KEY", "from-env")
     assert sw.load_settings()["api_key"] == "from-env"
+
+
+def test_editing_settings_never_writes_an_environment_key_to_disk(monkeypatch):
+    sw.save_settings(sw.clean_settings({}))
+    monkeypatch.setenv("AISSTREAM_API_KEY", "from-env")
+    assert sw.load_settings(use_env=False)["api_key"] == ""
+
+
+def test_a_null_in_the_settings_file_is_not_the_word_none():
+    s = sw.clean_settings({"api_key": None, "place": None})
+    assert s["api_key"] == "" and s["place"] == ""
+
+
+def test_positions_keep_their_digits_when_shown():
+    assert sw.shown(139.69171) == "139.69171"
+    assert sw.shown(34.7) == "34.7"
+    assert sw.shown(40.0) == "40"
+    assert sw.shown(None) == "" and sw.shown(60) == "60"
+    assert float(sw.shown(-74.02345)) == -74.02345
+
+
+def test_new_settings_replace_the_old_in_one_step():
+    before = sw.CFG
+    sw.use_settings(sw.clean_settings({"radius_km": 12}))
+    assert sw.CFG is not before and sw.CFG["radius_km"] == 12 and before["radius_km"] != 12
 
 
 def test_coordinates_typed_as_a_place_need_no_lookup():
@@ -214,6 +240,47 @@ def test_a_chart_that_cannot_be_fetched_is_tried_again_later():
     view = sw.View(sw.area_around(34.7, 33.5, 40), 320, 180)
     overlays, credits, complete = sw.chart_overlays(view)  # offline: every fetch fails
     assert overlays == [] and credits == [] and not complete
+
+
+def test_seamark_tiles_that_fail_are_reported_not_quietly_dropped(monkeypatch):
+    blank = sw.io.BytesIO()
+    Image.new("RGBA", (256, 256), (0, 0, 0, 0)).save(blank, "PNG")
+    calls = []
+
+    def flaky(url, timeout=25):
+        calls.append(url)
+        if len(calls) in (3, 4):  # one tile fails, and fails again on its retry
+            raise OSError("timed out")
+        return blank.getvalue()
+    monkeypatch.setattr(sw, "download", flaky)
+    view = sw.View(sw.area_around(34.7, 33.5, 40), 640, 360)
+    with pytest.raises(OSError):
+        sw.tile_mosaic(view, sw.SEAMARK_URL, overlay=True)
+    calls.clear()
+    monkeypatch.setattr(sw, "download", lambda url, timeout=25: blank.getvalue())
+    assert sw.tile_mosaic(view, sw.SEAMARK_URL, overlay=True).size == (640, 360)
+
+
+def test_a_damaged_map_file_is_downloaded_again(monkeypatch):
+    view = sw.View(sw.area_around(34.7, 33.5, 40), 320, 180)
+    cache = sw.DATA_DIR / f"basemap_topo_{sw.view_tag(view)}.png"
+    cache.write_bytes(b"not a picture")
+    monkeypatch.setattr(sw, "tile_mosaic", lambda view, url, overlay=False:
+                        Image.new("RGB", (view.width, view.height), (1, 2, 3)))
+    assert sw.build_land_map(view).getpixel((0, 0)) == (1, 2, 3)
+    assert Image.open(cache).size == (320, 180)  # replaced by a good one
+
+
+def test_a_view_past_the_top_of_the_map_still_draws(monkeypatch):
+    tile = sw.io.BytesIO()
+    Image.new("RGB", (256, 256), (9, 9, 9)).save(tile, "PNG")
+    asked = []
+    monkeypatch.setattr(sw, "download",
+                        lambda url, timeout=25: asked.append(url) or tile.getvalue())
+    view = sw.View(sw.area_around(84.5, 20.0, 500), 640, 360)
+    assert view.y0 < 0  # reaches beyond the top edge of the world map
+    assert sw.tile_mosaic(view, "https://example.invalid/{z}/{x}/{y}.png").size == (640, 360)
+    assert not any("/-" in url for url in asked)  # no tile above the top was asked for
 
 
 # --------------------------------------------------- this computer's bits

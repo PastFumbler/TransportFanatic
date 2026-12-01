@@ -43,7 +43,7 @@ from PIL import (Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageF
                  ImageOps)
 
 __version__ = "2.0.0"
-PROJECT_URL = "https://github.com/PastFumbler/ship-wallpaper"
+PROJECT_URL = "https://github.com/PastFumbler/TransportFanatic"
 IS_WINDOWS = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
 
@@ -143,7 +143,7 @@ def clean_settings(raw):
                 if not re.fullmatch(r"\d{3,5}x\d{3,5}", value):
                     value = "auto"
             else:
-                value = str(value).strip()
+                value = "" if value is None else str(value).strip()
         except (TypeError, ValueError):
             value = default
         settings[key] = value
@@ -153,7 +153,9 @@ def clean_settings(raw):
     return settings
 
 
-def load_settings():
+def load_settings(use_env=True):
+    """The saved settings. use_env=False leaves out a key that only comes from the
+    AISSTREAM_API_KEY environment variable, so editing settings never writes it to disk."""
     try:
         raw = json.loads(SETTINGS_FILE.read_text("utf-8"))
     except FileNotFoundError:
@@ -162,7 +164,9 @@ def load_settings():
         log(f"settings.json could not be read, using the defaults: {error!r}")
         raw = {}
     settings = clean_settings(raw if isinstance(raw, dict) else {})
-    settings["api_key"] = settings["api_key"] or os.environ.get("AISSTREAM_API_KEY", "").strip()
+    if use_env:
+        settings["api_key"] = (settings["api_key"]
+                               or os.environ.get("AISSTREAM_API_KEY", "").strip())
     return settings
 
 
@@ -174,8 +178,8 @@ def save_settings(settings):
 
 
 def use_settings(settings):
-    CFG.clear()
-    CFG.update(settings)
+    global CFG
+    CFG = dict(settings)  # swapped in one step: nothing ever sees half-changed settings
 
 
 def has_place(settings):
@@ -591,7 +595,8 @@ def start_background():
 
 
 def stop_background():
-    """Stop the running wallpaper. False if none was running."""
+    """Stop the running wallpaper. True if it stopped, False if none was running,
+    None if it is still running and could not be stopped."""
     if not is_running():
         return False
     try:
@@ -606,7 +611,7 @@ def stop_background():
         if not is_running():
             return True
         time.sleep(0.1)
-    return True
+    return None
 
 
 AUTOSTART_NAME = "ShipWallpaper"
@@ -725,13 +730,13 @@ def tile_mosaic(view, url, overlay=False):
     missing = 0
     for tx in range(tx0, tx1 + 1):
         for ty in range(ty0, ty1 + 1):
+            if not 0 <= ty < n:  # above or below the top of the map: nothing there
+                continue
             address = url.format(z=zoom, x=tx % n, y=ty)
             try:
                 try:
                     data = download(address)
                 except Exception:
-                    if overlay:
-                        raise
                     time.sleep(2)
                     data = download(address)  # one retry, then give up for now
                 tile = Image.open(io.BytesIO(data)).convert(mode)
@@ -741,7 +746,7 @@ def tile_mosaic(view, url, overlay=False):
                     raise
                 missing += 1
             time.sleep(0.1)
-    if overlay and missing > (tx1 - tx0 + 1) * (ty1 - ty0 + 1) / 2:
+    if overlay and missing:  # empty sea still answers with a blank tile, so this is a fault
         raise OSError(f"{missing} tiles could not be fetched")
 
     left = (view.x0 * n - tx0) * 256
@@ -893,12 +898,17 @@ def build_land_map(view):
     style = CFG["map_style"]
     cache = DATA_DIR / f"basemap_{style}_{view_tag(view)}.png"
     if cache.exists():
-        return Image.open(cache).convert("RGB")
+        try:
+            return Image.open(cache).convert("RGB")
+        except Exception:
+            pass  # cut short while being written: download it again
     crop = tile_mosaic(view, MAPS[style]["url"])
     if style == "dark":  # invert the greyscale map, then tint it navy
         grey = ImageOps.autocontrast(ImageOps.invert(crop.convert("L")), cutoff=1)
         crop = ImageOps.colorize(grey, NAVY, (150, 175, 200)).convert("RGB")
-    crop.save(cache)
+    spare = cache.with_suffix(".tmp")
+    crop.save(spare, "PNG")
+    os.replace(spare, cache)  # never leaves a half-written map behind
     return crop
 
 
@@ -907,6 +917,7 @@ def build_basemap(view):
 
     Returns (picture, credits, complete). The finished picture is kept on disk, so
     the chart services are asked once per place, not at every start."""
+    settings = CFG  # to notice if the settings change while the charts download
     land = build_land_map(view)
     credits = [MAPS[CFG["map_style"]]["credit"]]
     wanted = "".join(letter for letter, key in (("d", "chart_depth_colours"),
@@ -929,7 +940,7 @@ def build_basemap(view):
     for overlay in overlays:
         chart = Image.alpha_composite(chart, overlay)
     chart = chart.convert("RGB")
-    if complete:  # otherwise the missing layers are tried again later
+    if complete and CFG is settings:  # otherwise the missing layers are tried again later
         chart.save(cache)
         note.write_text(json.dumps(chart_credits), "utf-8")
     return chart, credits + chart_credits, complete
@@ -1908,6 +1919,10 @@ async def preview(seconds, output, apply):
         image.save(output)
     print(f"{view.width}x{view.height}, {len(ships)} ships, {len(planes)} planes -> {output}")
     if apply:
+        if IS_MAC:  # macOS remembers pictures by name, so give this one a new name
+            copy = DATA_DIR / f"wallpaper_{int(time.time() * 10)}{output.suffix}"
+            copy.write_bytes(output.read_bytes())
+            output = copy
         how = set_wallpaper(output)
         print(f"wallpaper set ({how})" if how else "the wallpaper could not be set")
         return 0 if how else 1
@@ -1918,7 +1933,7 @@ async def preview(seconds, output, apply):
 
 def setup_wizard():
     """Ask the main questions in the terminal and save the answers."""
-    settings = load_settings()
+    settings = load_settings(use_env=False)
 
     def ask(question, default=""):
         hint = f" [{default}]" if default not in ("", None) else ""
@@ -1961,12 +1976,26 @@ def setup_wizard():
     print(f"\nSaved to {SETTINGS_FILE}\n")
 
 
+STOP_ANSWERS = {True: "Wallpaper stopped.", False: "The wallpaper was not running.",
+                None: "The wallpaper is still running and could not be stopped. "
+                      "End its Python process in Task Manager or Activity Monitor."}
+
+
+def shown(value):
+    """A setting as text for a box on screen, without losing digits of a position."""
+    if value is None:
+        return ""
+    if isinstance(value, float):
+        return f"{value:.5f}".rstrip("0").rstrip(".")
+    return str(value)
+
+
 def settings_window(start_after=True):
     """The settings window. True if the settings were saved."""
     import tkinter as tk
     from tkinter import messagebox, ttk
 
-    settings = load_settings()
+    settings = load_settings(use_env=False)
     root = tk.Tk()
     root.title("Ship Wallpaper settings")
     root.resizable(False, False)
@@ -1986,9 +2015,7 @@ def settings_window(start_after=True):
                 row=row[0], column=2, sticky="w", padx=(8, 0))
 
     def entry(key, text, width=10, note=""):
-        shown = settings[key]
-        shown = "" if shown is None else f"{shown:g}" if isinstance(shown, float) else str(shown)
-        values[key] = tk.StringVar(value=shown)
+        values[key] = tk.StringVar(value=shown(settings[key]))
         label(text, note)
         ttk.Entry(body, textvariable=values[key], width=width).grid(
             row=row[0], column=1, columnspan=2 if width > 12 else 1, sticky="w", pady=2)
@@ -2009,8 +2036,10 @@ def settings_window(start_after=True):
 
     def pick(event=None):
         place = found[matches.current()]
-        values["latitude"].set(f"{place['lat']:.5f}")
-        values["longitude"].set(f"{place['lon']:.5f}")
+        values["latitude"].set(shown(place["lat"]))
+        values["longitude"].set(shown(place["lon"]))
+        looked_up[:] = [values["place"].get().strip(), values["latitude"].get(),
+                        values["longitude"].get()]
 
     def find():
         root.config(cursor="watch")
@@ -2036,8 +2065,13 @@ def settings_window(start_after=True):
         new = dict(settings)
         new.update({key: value.get() for key, value in values.items()})
         new = clean_settings(new)
-        if not has_place(new):
-            if not values["place"].get().strip():
+        typed = values["place"].get().strip()
+        # A new name typed over the old one, with the old position still in the
+        # boxes below it, means "go there": look it up rather than keep the old spot.
+        renamed = (typed and typed != looked_up[0] and looked_up[1:] ==
+                   [values["latitude"].get(), values["longitude"].get()])
+        if renamed or not has_place(new):
+            if not typed:
                 messagebox.showinfo("Ship Wallpaper", "Type a place name and press Find.")
                 return
             if not find():
@@ -2048,8 +2082,8 @@ def settings_window(start_after=True):
         settings.update(new)
         for key, value in values.items():  # show what was really saved
             if not isinstance(new[key], bool):
-                value.set("" if new[key] is None else
-                          f"{new[key]:g}" if isinstance(new[key], float) else str(new[key]))
+                value.set(shown(new[key]))
+        looked_up[:] = [new["place"], values["latitude"].get(), values["longitude"].get()]
         try:
             set_autostart(autostart.get())
         except Exception as error:
@@ -2063,10 +2097,12 @@ def settings_window(start_after=True):
                  " (a new place needs a minute to download its map).")
 
     def stop():
-        note.set("Wallpaper stopped." if stop_background() else "The wallpaper was not running.")
+        note.set(STOP_ANSWERS[stop_background()])
 
     heading("Where")
     values["place"] = tk.StringVar(value=settings["place"])
+    # the place name and position that belong together: [name, latitude, longitude]
+    looked_up = [settings["place"], shown(settings["latitude"]), shown(settings["longitude"])]
     label("Place")
     search = ttk.Frame(body)
     search.grid(row=row[0], column=1, columnspan=2, sticky="w", pady=2)
@@ -2180,13 +2216,18 @@ def main(argv=None):
     if args.settings:
         return 0 if open_settings() else 1
     if args.autostart:
-        set_autostart(args.autostart == "on")
+        try:
+            set_autostart(args.autostart == "on")
+        except OSError as error:
+            print(f"Could not change that: {error}")
+            return 1
         print("Ship Wallpaper will start with the computer." if args.autostart == "on"
               else "Ship Wallpaper will no longer start with the computer.")
         return 0
     if args.stop:
-        print("Stopped." if stop_background() else "It was not running.")
-        return 0
+        stopped = stop_background()
+        print(STOP_ANSWERS[stopped])
+        return 1 if stopped is None else 0
     if args.start:
         print("Started." if start_background() else "It is already running.")
         return 0

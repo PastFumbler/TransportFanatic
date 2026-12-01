@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Ship Wallpaper installer for macOS.
 #
-#   curl -fsSL https://raw.githubusercontent.com/PastFumbler/ship-wallpaper/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/PastFumbler/TransportFanatic/main/install.sh | bash
 #
 # Puts the program in ~/Library/Application Support/ShipWallpaper/app with its
 # own private Python packages, asks where you want to look, and starts the
 # wallpaper. Nothing needs sudo. Run it again any time to update.
 set -euo pipefail
 
-REPO="PastFumbler/ship-wallpaper"
+REPO="PastFumbler/TransportFanatic"
 RAW="https://raw.githubusercontent.com/$REPO/main"
 if [ "$(uname -s)" = "Darwin" ]; then
     HOME_DIR="$HOME/Library/Application Support/ShipWallpaper"
@@ -18,13 +18,26 @@ fi
 APP="${SHIPWALLPAPER_HOME:-$HOME_DIR}/app"
 SCRIPT="$APP/ship_wallpaper.py"
 
+if [ "$(uname -s)" != "Darwin" ] && [ -z "${SHIPWALLPAPER_NO_SETUP:-}" ]; then
+    echo "Ship Wallpaper works on macOS and Windows only."
+    exit 1
+fi
+
 echo
 echo "Installing Ship Wallpaper..."
 
+# The newest Python 3 that works. "Works" includes being able to make a secure
+# connection: Python from python.org cannot until its "Install Certificates"
+# step has been run, and would install fine but then download nothing.
+SECURE='import socket, ssl
+ssl.create_default_context().wrap_socket(
+    socket.create_connection(("raw.githubusercontent.com", 443), 15),
+    server_hostname="raw.githubusercontent.com").close()'
 PYTHON=""
 for candidate in ${SHIPWALLPAPER_PYTHON:-} python3.13 python3.12 python3.11 python3.10 python3 /usr/bin/python3; do
     if command -v "$candidate" >/dev/null 2>&1 &&
-        "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1; then
+        "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1 &&
+        "$candidate" -c "$SECURE" >/dev/null 2>&1; then
         PYTHON="$candidate"
         break
     fi
