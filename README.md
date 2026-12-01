@@ -34,13 +34,26 @@ irm https://raw.githubusercontent.com/PastFumbler/TransportFanatic/main/install.
 
 ### macOS
 
-Open **Terminal** (Cmd+Space, type "Terminal"), paste this line and press Return:
+1. **[Download the ZIP](https://github.com/PastFumbler/TransportFanatic/archive/refs/heads/main.zip).** Safari unzips it for you; otherwise double-click the downloaded file.
+2. In the unzipped folder, **double-click `install.command`**. A Terminal window opens.
+3. Answer its questions: where you want to look, and how far around.
+
+That is all: the wallpaper starts, and it starts again at every login. The installer uses the newest working Python 3 it finds, or the one that comes with Apple's developer tools; if macOS offers to install those, say yes and double-click `install.command` again.
+
+**If macOS will not open `install.command`** because it was downloaded from the internet: right-click it and choose **Open**, or, on macOS 15 and later, open **System Settings → Privacy & Security** and press **Open Anyway**. Or skip the ZIP and use the one line below.
+
+**To open the settings again later**, double-click **TransportFanatic Settings** in the Applications folder inside your home folder.
+
+<details>
+<summary>Rather paste one line into Terminal?</summary>
+
+Open **Terminal** (Cmd+Space, type "Terminal"), paste this line and press Return. It does the same as `install.command`, and macOS does not ask about opening a downloaded file.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/PastFumbler/TransportFanatic/main/install.sh | bash
 ```
 
-It asks where you want to look, then starts the wallpaper and sets it to start at login. It uses the newest working Python 3 it finds, or the one that comes with Apple's developer tools; if macOS offers to install those, say yes and run the line again.
+</details>
 
 ### Get a ship key (free, two minutes)
 

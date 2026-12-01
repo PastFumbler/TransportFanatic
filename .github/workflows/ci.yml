@@ -71,7 +71,7 @@ jobs:
           name: wallpaper-${{ matrix.os }}
           path: out/
 
-  # The one-line installers, run from this checkout instead of from the internet.
+  # The installers, run from this checkout instead of from the internet.
   installer-macos:
     name: Installer on macOS (Apple's own Python)
     # These jobs download real maps from free services, so they run on pushes to
@@ -81,7 +81,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install
-        run: TRANSPORTFANATIC_PYTHON=/usr/bin/python3 TRANSPORTFANATIC_SOURCE="$PWD" TRANSPORTFANATIC_NO_SETUP=1 bash install.sh
+        # through the file a Mac user double-clicks, started from another folder as Finder does
+        run: cd / && TRANSPORTFANATIC_PYTHON=/usr/bin/python3 TRANSPORTFANATIC_NO_SETUP=1 "$GITHUB_WORKSPACE/install.command"
       - name: Use what was installed
         run: |
           APP="$HOME/Library/Application Support/TransportFanatic/app"

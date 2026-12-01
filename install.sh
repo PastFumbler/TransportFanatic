@@ -3,6 +3,8 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/PastFumbler/TransportFanatic/main/install.sh | bash
 #
+# or double-click install.command from the downloaded ZIP, which runs this file.
+#
 # Puts the program in ~/Library/Application Support/TransportFanatic/app with its
 # own private Python packages, asks where you want to look, and starts the
 # wallpaper. Nothing needs sudo. Run it again any time to update.
