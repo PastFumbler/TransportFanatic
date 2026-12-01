@@ -1058,7 +1058,9 @@ def flag_image(country, height):
 
 # ------------------------------------------------------------------ planes
 
-ROUTES = {}  # flight number -> {"to": destination country code or "", "at": when looked up}
+# flight number -> {"from": origin country code or "", "to": destination country code
+# or "", "at": when looked up}
+ROUTES = {}
 PLANE_SHAPE = ((0, -1.0), (0.17, -0.4), (1.0, 0.25), (1.0, 0.45), (0.17, 0.2), (0.13, 0.7),
                (0.45, 0.95), (0.45, 1.08), (0, 0.92), (-0.45, 1.08), (-0.45, 0.95),
                (-0.13, 0.7), (-0.17, 0.2), (-1.0, 0.45), (-1.0, 0.25), (-0.17, -0.4))
@@ -1101,20 +1103,24 @@ def moved(plane, seconds):
 
 
 def lookup_route(call):
-    """Destination country code for a flight number, or "" if it is not known."""
+    """(origin country code, destination country code) for a flight number; each is
+    "" if it is not known."""
     try:
         reply = json.loads(download(ROUTE_URL.format(call=urllib.parse.quote(call)), timeout=10))
     except urllib.error.HTTPError as error:
         if error.code in (400, 404):  # unknown flight number
-            return ""
+            return "", ""
         raise
     route = reply.get("response")
-    route = route.get("flightroute") if isinstance(route, dict) else None
-    return ((route or {}).get("destination") or {}).get("country_iso_name", "").lower()
+    route = (route.get("flightroute") if isinstance(route, dict) else None) or {}
+    return tuple(((route.get(end) or {}).get("country_iso_name") or "").lower()
+                 for end in ("origin", "destination"))
 
 
 def draw_planes(layer, view, planes, scale):
-    """Draw see-through aircraft, each with its type and destination flag."""
+    """Draw see-through aircraft, each with its type and where it is flying from
+    and to: the flag of the country it left, an arrow, the flag of the country it
+    is bound for."""
     draw = ImageDraw.Draw(layer)
     alpha = max(30, min(255, round(255 * CFG["plane_opacity"])))
     font = load_font(round(12 * scale), bold=True)
@@ -1131,12 +1137,17 @@ def draw_planes(layer, view, planes, scale):
                  for px, py in PLANE_SHAPE]
         draw.polygon(shape, fill=PLANE_COLOUR + (alpha,), outline=OUTLINE + (alpha,))
 
-        flag = flag_image(ROUTES.get(plane["call"], {}).get("to"), flag_h)
+        route = ROUTES.get(plane["call"], {})
+        origin = flag_image(route.get("from"), flag_h)
+        flag = flag_image(route.get("to"), flag_h)
         text = plane["type"]
-        if not text and not flag:
+        if not text and not flag and not origin:
             continue
         text_w = round(draw.textlength(text, font=font)) if text else 0
-        w = pad + text_w + (pad if text and flag else 0) + (flag.width if flag else 0) + pad
+        arrow_w = round(9 * scale) if origin or flag else 0  # the arrow between the flags
+        flags_w = ((origin.width + pad if origin else 0) + arrow_w
+                   + (pad + flag.width if flag else 0))
+        w = pad + text_w + (pad if text and flags_w else 0) + flags_w + pad
         h = round(12 * scale) + pad * 2
         left, top = round(x + size + pad), round(y - h / 2)
         if left + w > view.width:
@@ -1146,10 +1157,24 @@ def draw_planes(layer, view, planes, scale):
         if text:
             draw.text((left + pad, top + h / 2), text, font=font,
                       fill=PLATE_TEXT + (min(255, alpha + 60),), anchor="lm")
-        if flag:
-            faded = flag.copy()
-            faded.putalpha(faded.getchannel("A").point(lambda v: v * min(255, alpha + 60) // 255))
-            layer.paste(faded, (left + w - pad - flag.width, top + (h - flag.height) // 2))
+        strength = min(255, alpha + 60)
+        at = left + w - pad - flags_w
+        for picture in (origin, "arrow", flag):
+            if picture == "arrow":
+                if arrow_w:  # drawn, not typed, so it looks the same with any font
+                    mid, tip = top + h / 2, at + arrow_w
+                    head = round(3 * scale)
+                    stroke = max(1, round(1.4 * scale))
+                    colour = PLATE_TEXT + (strength,)
+                    draw.line([(at, mid), (tip, mid)], fill=colour, width=stroke)
+                    draw.line([(tip - head, mid - head), (tip, mid), (tip - head, mid + head)],
+                              fill=colour, width=stroke)
+                    at += arrow_w + pad
+            elif picture:
+                faded = picture.copy()
+                faded.putalpha(faded.getchannel("A").point(lambda v: v * strength // 255))
+                layer.paste(faded, (at, top + (h - picture.height) // 2))
+                at += picture.width + pad
 
 
 # ------------------------------------------------------------------ photos
@@ -2200,12 +2225,15 @@ async def route_loop(state):
         for plane in state.get("planes") or []:
             call = plane["call"]
             known = ROUTES.get(call)
-            # found routes are kept a week, unknown ones are asked about again after a day
-            fresh = known and now - known["at"] < (7 if known["to"] else 1) * 86400
+            # found routes are kept a week, unknown ones are asked about again after a day;
+            # one kept by an earlier version, without the origin, is asked about again
+            fresh = (known and "from" in known
+                     and now - known["at"] < (7 if known["to"] else 1) * 86400)
             if not call or fresh or retry_after.get(call, 0) > now:
                 continue
             try:
-                ROUTES[call] = {"to": await asyncio.to_thread(lookup_route, call), "at": now}
+                origin, destination = await asyncio.to_thread(lookup_route, call)
+                ROUTES[call] = {"from": origin, "to": destination, "at": now}
                 unsaved += 1
             except Exception as error:
                 retry_after[call] = now + 600

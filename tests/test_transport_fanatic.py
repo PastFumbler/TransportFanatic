@@ -282,6 +282,44 @@ def test_every_map_style_on_offer_is_known():
         assert style["credit"]
 
 
+def test_a_flight_is_looked_up_for_where_it_comes_from_and_where_it_goes(monkeypatch):
+    reply = {"response": {"flightroute": {
+        "origin": {"country_iso_name": "CY"}, "destination": {"country_iso_name": "GB"}}}}
+    monkeypatch.setattr(sw, "download", lambda url, timeout=25: sw.json.dumps(reply).encode())
+    assert sw.lookup_route("CYP312") == ("cy", "gb")
+    reply["response"]["flightroute"].pop("origin")
+    assert sw.lookup_route("CYP312") == ("", "gb")
+    monkeypatch.setattr(sw, "download", lambda url, timeout=25: b'{"response": "unknown callsign"}')
+    assert sw.lookup_route("NOBODY") == ("", "")
+
+
+def test_plane_labels_show_origin_flag_arrow_and_destination_flag(monkeypatch):
+    flags = {"cy": (200, 30, 30), "gb": (30, 30, 200)}
+
+    def flag(country, height):
+        return Image.new("RGBA", (height * 2, height), flags[country] + (255,)) if country in flags else None
+    monkeypatch.setattr(sw, "flag_image", flag)
+    monkeypatch.setitem(sw.ROUTES, "CYP312", {"from": "cy", "to": "gb", "at": 0})
+    monkeypatch.setitem(sw.ROUTES, "OLD1", {"to": "gb", "at": 0})  # kept by an earlier version
+    sw.use_settings(sw.clean_settings({"latitude": 34.7, "longitude": 33.5, "plane_opacity": 1.0}))
+    view = sw.View(sw.area_around(34.7, 33.5, 40), 640, 360)
+
+    def label(call):
+        layer = Image.new("RGBA", (640, 360), (0, 0, 0, 0))
+        sw.draw_planes(layer, view, [{"call": call, "type": "A20N", "lat": 34.7, "lon": 33.5,
+                                      "track": 0, "speed": 400}], 1.0)
+        solid = [(x, y) for x in range(640) for y in range(170, 190)
+                 if layer.getpixel((x, y))[3] == 255]
+        reds = [x for x, y in solid if layer.getpixel((x, y))[:3] == flags["cy"]]
+        blues = [x for x, y in solid if layer.getpixel((x, y))[:3] == flags["gb"]]
+        return reds, blues
+    reds, blues = label("CYP312")
+    assert reds and blues and max(reds) < min(blues)  # origin on the left, destination on the right
+    assert min(blues) - max(reds) >= 9                # with room for the arrow between them
+    reds, blues = label("OLD1")
+    assert not reds and blues                         # destination alone still shows
+
+
 def test_planes_are_carried_along_their_course():
     plane = {"lat": 0.0, "lon": 0.0, "track": 90, "speed": 360}
     after = sw.moved(plane, 60)  # 360 knots for a minute = 6 nautical miles east

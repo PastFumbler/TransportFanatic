@@ -31,7 +31,7 @@ Free, open source, for Windows and macOS. No account needed except a free AIS ke
 ### Aircraft (live ADS-B)
 
 - **Airborne aircraft over the area**, from the community feeders of [adsb.lol](https://adsb.lol). No key needed.
-- **ICAO type designator beside each one** (`A20N`, `B77W`, `C208`, …) and the **flag of the country it is flying to**, from the flight number's usual route on [adsbdb](https://www.adsbdb.com).
+- **ICAO type designator beside each one** (`A20N`, `B77W`, `C208`, …) and **where it is flying from and to**: the flag of the country it left, an arrow, and the flag of the country it is bound for, from the flight number's usual route on [adsbdb](https://www.adsbdb.com).
 - Icons are turned to the aircraft's track and **glide between fixes**: positions are fetched every 15 seconds and each aircraft is carried along its own track at its own ground speed in between.
 - Drawn see-through and underneath the ships, so the shipping stays readable.
 
