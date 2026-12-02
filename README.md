@@ -21,6 +21,8 @@ That is all: your wallpaper is now live, and it starts with Windows from now on.
 
 **To open it again later**, double-click **`start.bat`** in the same folder, or open the Start Menu and type **TransportFanatic**.
 
+**To update**, download the ZIP again, unzip it and double-click **`start.bat`** in the new folder: it notices the newer version, installs it, and opens the settings.
+
 <details>
 <summary>Rather paste one line into PowerShell?</summary>
 
