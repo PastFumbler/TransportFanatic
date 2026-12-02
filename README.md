@@ -90,9 +90,15 @@ Without a key you still get the chart and the aircraft.
 ### Aircraft (live ADS-B)
 
 - **Airborne aircraft over the area**, from the community feeders of [adsb.fi](https://adsb.fi), or of [adsb.lol](https://adsb.lol) when that one is not answering. No key needed.
-- **ICAO type designator beside each one** (`A20N`, `B77W`, `C208`, …) and **where it is flying from and to**: the flag of the country it left, an arrow, and the flag of the country it is bound for, from the flight number's usual route on [adsbdb](https://www.adsbdb.com).
+- **An icon for each kind of aircraft**: airliner, business jet, turboprop, light propeller plane, helicopter, military jet and glider. The kind comes from the size class each aircraft broadcasts and its ICAO type designator, so a Cessna 172 looks like a Cessna, not a 737.
+- **Coloured by altitude** (orange near the ground through green to violet at 40,000 ft), or by speed, by kind, or all one colour. The key in the bottom strip shows the scale.
+- **A label beside each one**, made of what you pick: the ATC call sign (the flight number with its airline code for airliners, `UAL2148`, or the tail number for private planes, `N6869T`), the ICAO type (`A20N`, `C172`), the registration, altitude and speed. Then **where it is flying from and to**: the flag of the country it left, an arrow, and the flag of the country it is bound for, from the flight number's usual route on [adsbdb](https://www.adsbdb.com). The flags can be shown always, only for international flights (so US-to-US flights carry none), or never. Labels never sit on top of each other: in a busy spot some aircraft go without one.
+- **"Planes nearest the middle" list** beside the ships (or instead of them), with call sign and airline, aircraft type and registration, altitude, speed and heading, and the airports it flies between. You can list the lowest, highest or fastest instead.
 - Icons are turned to the aircraft's track and **glide between fixes**: positions are fetched every 15 seconds and each aircraft is carried along its own track at its own ground speed in between.
-- Drawn see-through and underneath the ships, so the shipping stays readable.
+- Drawn see-through and underneath the ships, so the shipping stays readable, or **planes first**: drawn over the ships and listed above them, for those who watch the sky more than the sea.
+
+![Salt Lake City, aircraft only: light planes, business jets, turboprops, helicopters and airliners, coloured by altitude](screenshots/salt-lake-city.jpg)
+*Salt Lake City with ships switched off, captured on 2 December 2026: Cessnas, Pipers and Diamonds over the valley, Embraer and Boeing jets, a Pilatus PC-12, helicopters, and two F-5s on the left.*
 
 ### Charts (picked automatically for your area)
 
@@ -135,6 +141,8 @@ All of these are the program's own output at 1920×1080, captured on 1 December 
 
 Type a place, press **Find**, choose a radius, press **Save and start**. A running wallpaper picks up any change within a few seconds; a new place takes a minute to download its map, which is then kept.
 
+The window has two tabs. **Place and map** holds the place, map style, charts and screen. **Ships and planes** has ships on one side and planes on the other, each with its own choices: whether it is shown at all, what its label on the map says, and what goes in the list bottom right.
+
 Everything is stored in `settings.json` (run `--status` to see where), which you can also edit by hand:
 
 | Setting | Default | What it does |
@@ -142,6 +150,7 @@ Everything is stored in `settings.json` (run `--status` to see where), which you
 | `place` | | The name you searched for |
 | `latitude`, `longitude` | | Centre of the map |
 | `radius_km` | `40` | Distance from the centre to the nearest screen edge, 1–500 km. Aircraft are only available within 250 nautical miles (about 460 km) of the centre, so above roughly 225 km the outer parts of the screen show none |
+| `ships` | `true` | Show ships (even with a key, `false` leaves them out) |
 | `api_key` | | Your AISStream key |
 | `ship_update_seconds` | `60` | How often ship positions are redrawn |
 | `planes` | `true` | Show aircraft |
@@ -149,6 +158,19 @@ Everything is stored in `settings.json` (run `--status` to see where), which you
 | `plane_update_seconds_on_battery` | `30` (macOS `60`) | … and on battery |
 | `plane_fetch_seconds` | `15` | How often real aircraft positions are fetched |
 | `plane_opacity` | `0.6` | How solid the aircraft are drawn |
+| `plane_size` | `100` | Size of the aircraft icons, in percent (50–250) |
+| `planes_first` | `false` | Draw aircraft over the ships and list them above the ships |
+| `plane_icons_by_type` | `true` | A different icon for each kind of aircraft; `false` draws them all as airliners |
+| `plane_colour_by` | `altitude` | `altitude`, `speed`, `type` or `single` (one colour) |
+| `plane_label_callsign` | `true` | ATC call sign on the label |
+| `plane_label_type` | `true` | ICAO type code on the label |
+| `plane_label_registration` | `false` | Registration on the label (not repeated when it is also the call sign) |
+| `plane_label_altitude` | `false` | Altitude in feet on the label |
+| `plane_label_speed` | `false` | Ground speed in knots on the label |
+| `plane_route_flags` | `all` | Flags of where it flies from and to: `all`, `international` (only when the two countries differ) or `off` |
+| `plane_list` | `3` | How many aircraft to list bottom right, 0–8 |
+| `plane_list_order` | `nearest` | Which ones: `nearest` the middle of the map, `lowest`, `highest` or `fastest` |
+| `plane_list_aircraft`, `plane_list_flight`, `plane_list_route` | `true` | The list's lines: type and registration; altitude, speed and heading; the airports |
 | `map_style` | `topo` | `topo`, `dark`, `light`, `street`, `atlas`, `satellite`, `ocean` or `natgeo` |
 | `map_brightness` | `1.0` | Below 1 dims the map behind your icons |
 | `charts` | `auto` | `auto`, `noaa`, `emodnet`, `gebco` or `off` |
@@ -161,12 +183,16 @@ Everything is stored in `settings.json` (run `--status` to see where), which you
 | `ships_when_busy` | `10` | In a busy place (over 40 tankers, cargo and passenger ships in view) show only this many of the largest and hide the rest. 0 shows everything |
 | `highlight_biggest` | `true` | A thin gold outline on the map around the ships in that list, which also get first pick of the name-plate spots |
 | `ship_photos` | `true` | Look up a photo for listed ships. Searches run in the background and never hold up the picture |
+| `ship_label_name`, `ship_label_flag` | `true` | Name and flag on each ship's nameplate |
+| `ship_label_speed`, `ship_label_destination` | `false` | Speed and destination on the nameplate too |
+| `ship_list_details`, `ship_list_status`, `ship_list_destination`, `ship_list_ids` | `true` | The list's lines: country, kind and size; status, speed and heading; destination and ETA; IMO number and call sign |
 | `use_vesselfinder` | `false` | Also try vesselfinder.com when the free sources have nothing. It has a photo of most ships and small boats (about nine in ten in testing, against one in three without it), but those photos are copyrighted: for your own desktop only, never for screenshots you publish |
 | `forget_after_minutes` | `20` | Drop a ship after this much silence |
 | `trail_points` | `30` | Length of the track line behind each coloured ship |
 | `pause_drawing_on_battery` | `false` | Only redraw while plugged in |
 | `screen_size` | `auto` | Or a fixed size such as `2560x1440` |
 | `screen_inches` | `0` | Your screen's diagonal in inches, e.g. `27` or `34`. Text, markers and the list are then drawn the same real size on any screen; with `0` they simply scale with the picture's height |
+| `tidy_mac_wallpaper_cache` | `true` | macOS only: remove the copies macOS keeps of earlier wallpapers (see Good to know) |
 
 ## Commands
 
@@ -188,7 +214,8 @@ transport_fanatic.py --preview 120 --place "Strait of Gibraltar" --radius-km 30 
 
 - **Coverage depends on volunteers.** AIS and ADS-B both come from receivers on land. Busy coasts are covered well; mid-ocean is empty, and some regions have few receivers.
 - **Types are coarse.** AIS only says "cargo", so a container ship and a bulk carrier look the same; a cruise ship and a ferry are both "passenger".
-- **It is light.** One small Python process. The map is downloaded once per place and kept. On battery, aircraft update less often by themselves.
+- **It is light.** One small Python process. The map is downloaded once per place and kept, for the last eight places and styles; older ones are removed. On battery, aircraft update less often by themselves.
+- **It does not fill your disk.** It keeps only the last two pictures it made. macOS, however (Sonoma and later), quietly keeps its own full-size copy of every picture that has ever been the wallpaper and never clears them out; with the picture changing every 15 seconds that can reach hundreds of gigabytes in a day or two. TransportFanatic removes those copies once a minute, apart from the newest few, and at each start clears whatever an earlier run left behind. Only that one folder of wallpaper copies is touched. macOS may ask once whether Python may access data from other apps: say yes, or the copies cannot be removed (the log then says so). It can be switched off with `tidy_mac_wallpaper_cache`. Windows keeps a single copy, so nothing builds up there.
 - **macOS** sets the picture on every screen for the Space you are in. Aircraft move every 15 seconds by default there, because macOS fades between wallpapers.
 - **Privacy.** No analytics, no account. The program talks only to the services listed under Credits: the map area you chose goes to the map, chart, ship and aircraft services; the IMO number, MMSI number and name of each listed ship go to Wikimedia Commons and Wikidata to find photos, and to vesselfinder.com as well if you switch `use_vesselfinder` on (turn `ship_photos` off to skip all of this); flight numbers go to adsbdb for destinations; the place name you search for goes to OpenStreetMap; your AIS key goes to AISStream. Each of them sees your IP address.
 - **The date line.** A view that crosses 180° longitude (Fiji, the Aleutians) shows ships and aircraft on one side of the line only.

@@ -941,3 +941,185 @@ def test_status_and_version_commands(capsys):
     with pytest.raises(SystemExit):
         sw.main(["--version"])
     assert time.time() > 0
+
+
+# ------------------------------------------------- disk space: never fill it
+
+def test_old_macos_wallpaper_copies_are_removed_but_the_newest_stay(monkeypatch, tmp_path):
+    copies = tmp_path / sw.MAC_WALLPAPER_COPIES
+    (copies / "screen1").mkdir(parents=True)
+    now = time.time()
+    for number in range(10):
+        path = copies / "screen1" / f"copy{number}.bmp"
+        path.write_bytes(b"x" * 1000)
+        age = 3600 - number * 300  # copy9 is the newest, made just now
+        sw.os.utime(path, (now - age, now - age))
+    monkeypatch.setattr(sw, "IS_MAC", True)
+    monkeypatch.setitem(sw._mac_tidy, "folders", [copies, tmp_path / "missing"])
+    monkeypatch.setitem(sw._mac_tidy, "next", 0.0)
+    freed = sw.tidy_mac_wallpaper_copies()
+    left = sorted(path.name for path in copies.rglob("*.bmp"))
+    # the four newest stay (the last is under five minutes old); the rest go
+    assert left == ["copy6.bmp", "copy7.bmp", "copy8.bmp", "copy9.bmp"]
+    assert freed == 6000
+    assert (copies / "screen1").is_dir()  # folders are left alone
+    assert sw.tidy_mac_wallpaper_copies() == 0  # not again within the minute
+
+
+def test_macos_wallpaper_copies_are_left_alone_when_switched_off_or_not_on_a_mac(monkeypatch, tmp_path):
+    copies = tmp_path / sw.MAC_WALLPAPER_COPIES
+    copies.mkdir()
+    for number in range(8):
+        path = copies / f"copy{number}.bmp"
+        path.write_bytes(b"x")
+        sw.os.utime(path, (0, 0))
+    monkeypatch.setitem(sw._mac_tidy, "folders", [copies])
+    monkeypatch.setattr(sw, "IS_MAC", False)
+    assert sw.tidy_mac_wallpaper_copies(force=True) == 0
+    monkeypatch.setattr(sw, "IS_MAC", True)
+    sw.use_settings(sw.clean_settings({"tidy_mac_wallpaper_cache": False}))
+    assert sw.tidy_mac_wallpaper_copies(force=True) == 0
+    assert len(list(copies.iterdir())) == 8
+
+
+def test_only_the_saved_maps_of_the_last_few_places_are_kept(monkeypatch, tmp_path):
+    monkeypatch.setattr(sw, "DATA_DIR", tmp_path)
+    for number in range(12):
+        for name in (f"basemap_topo_{number}.png", f"chart2_topo_{number}.png",
+                     f"chart2_topo_{number}.json"):
+            (tmp_path / name).write_bytes(b"x")
+            sw.os.utime(tmp_path / name, (number, number))
+    (tmp_path / "chart_topo_old.png").write_bytes(b"x")  # an earlier version's name
+    (tmp_path / "settings.json").write_text("{}")
+    sw.tidy_saved_maps(keep=3)
+    names = sorted(path.name for path in tmp_path.iterdir())
+    assert names == sorted(["basemap_topo_9.png", "basemap_topo_10.png", "basemap_topo_11.png",
+                            "chart2_topo_9.png", "chart2_topo_10.png", "chart2_topo_11.png",
+                            "chart2_topo_9.json", "chart2_topo_10.json", "chart2_topo_11.json",
+                            "settings.json"])
+
+
+# ---------------------------------------------------- planes: kinds and labels
+
+@pytest.mark.parametrize("category, code, speed, kind", [
+    ("A1", "C172", 100, "prop"), ("A3", "B738", 450, "airliner"), ("A5", "B744", 480, "airliner"),
+    ("A7", "", 90, "helicopter"), (None, "R44", 90, "helicopter"), ("A2", "C680", 420, "bizjet"),
+    ("A1", "PC12", 250, "turboprop"), ("A2", "DH8D", 300, "turboprop"), ("A6", "F5", 400, "fighter"),
+    ("B1", "", 50, "glider"), (None, "", 110, "prop"), (None, "", 450, "airliner")])
+def test_each_plane_is_given_the_right_kind(category, code, speed, kind):
+    assert sw.plane_kind(category, code, speed, 5000) == kind
+
+
+def test_planes_are_coloured_by_height_speed_type_or_one_colour():
+    low = {"alt": 1000, "speed": 90, "kind": "prop"}
+    high = {"alt": 38000, "speed": 480, "kind": "airliner"}
+    sw.use_settings(sw.clean_settings({"plane_colour_by": "altitude"}))
+    assert sw.plane_colour(low) != sw.plane_colour(high)
+    assert sw.plane_colour({"alt": None}) == sw.NO_READING
+    sw.use_settings(sw.clean_settings({"plane_colour_by": "speed"}))
+    assert sw.plane_colour(low) != sw.plane_colour(high)
+    sw.use_settings(sw.clean_settings({"plane_colour_by": "type"}))
+    assert sw.plane_colour(low) == sw.PLANE_KINDS["prop"]["colour"]
+    sw.use_settings(sw.clean_settings({"plane_colour_by": "single"}))
+    assert sw.plane_colour(low) == sw.plane_colour(high) == sw.PLANE_COLOUR
+    sw.use_settings(sw.clean_settings({"plane_icons_by_type": False, "plane_colour_by": "type"}))
+    assert sw.plane_shape(low) == "airliner"
+
+
+def test_plane_labels_show_what_the_settings_ask_for():
+    plane = {"call": "N6869T", "type": "C172", "reg": "N6869T", "alt": 6325, "speed": 99.7}
+    assert sw.plane_label(plane) == "N6869T  C172"
+    sw.use_settings(sw.clean_settings({"plane_label_registration": True, "plane_label_altitude": True,
+                                       "plane_label_speed": True}))
+    assert sw.plane_label(plane) == "N6869T  C172  6,325 ft  100 kt"  # tail number not twice
+    sw.use_settings(sw.clean_settings({"plane_label_callsign": False, "plane_label_type": False,
+                                       "plane_label_registration": True}))
+    assert sw.plane_label(plane) == "N6869T"
+
+
+def test_route_flags_can_be_kept_to_international_flights_or_switched_off():
+    home = {"from": "us", "to": "us"}
+    abroad = {"from": "us", "to": "mx"}
+    assert sw.route_flags_wanted(home) and sw.route_flags_wanted(abroad)
+    sw.use_settings(sw.clean_settings({"plane_route_flags": "international"}))
+    assert not sw.route_flags_wanted(home) and sw.route_flags_wanted(abroad)
+    assert not sw.route_flags_wanted({"to": "mx"})  # half a route says nothing about borders
+    sw.use_settings(sw.clean_settings({"plane_route_flags": "off"}))
+    assert not sw.route_flags_wanted(abroad)
+
+
+def test_a_flight_lookup_keeps_the_airports_and_the_airline(monkeypatch):
+    reply = {"response": {"flightroute": {
+        "airline": {"name": "Southwest Airlines"},
+        "origin": {"country_iso_name": "US", "iata_code": "LAS", "municipality": "Las Vegas"},
+        "destination": {"country_iso_name": "US", "iata_code": "SFO",
+                        "municipality": "San Francisco"}}}}
+    monkeypatch.setattr(sw, "download", lambda url, timeout=25: json.dumps(reply).encode())
+    found = sw.route_details("SWA1234")
+    assert found == {"from": "us", "from_city": "Las Vegas", "from_code": "LAS", "to": "us",
+                     "to_city": "San Francisco", "to_code": "SFO",
+                     "airline": "Southwest Airlines"}
+    monkeypatch.setitem(sw.ROUTES, "SWA1234", dict(found, at=0))
+    lines = sw.describe_plane({"call": "SWA1234", "type": "B737", "reg": "N8645A",
+                               "desc": "BOEING 737-800", "alt": 35000, "speed": 450, "track": 270})
+    assert lines == ["Boeing 737-800 · N8645A", "35,000 ft · 450 knots · heading west",
+                     "From Las Vegas (LAS) to San Francisco (SFO)"]
+    sw.use_settings(sw.clean_settings({"plane_list_aircraft": False, "plane_list_route": False}))
+    assert sw.describe_plane({"call": "SWA1234", "alt": 35000}) == ["35,000 ft"]
+
+
+def test_the_plane_list_picks_planes_in_the_chosen_order():
+    view = sw.View(sw.area_around(34.7, 33.5, 40), 1280, 720)
+    planes = [{"call": "MID", "lat": 34.7, "lon": 33.5, "alt": 20000, "speed": 300},
+              {"call": "LOW", "lat": 34.8, "lon": 33.7, "alt": 1500, "speed": 100},
+              {"call": "FAST", "lat": 34.6, "lon": 33.3, "alt": 39000, "speed": 520},
+              {"call": "AWAY", "lat": 10.0, "lon": 10.0, "alt": 100, "speed": 900}]  # off the map
+
+    def listed(**settings):
+        sw.use_settings(sw.clean_settings(settings))
+        return [plane["call"] for plane in sw.planes_to_list(view, planes)]
+    assert listed(plane_list=1) == ["MID"]
+    assert listed(plane_list=2, plane_list_order="lowest") == ["LOW", "MID"]
+    assert listed(plane_list=1, plane_list_order="highest") == ["FAST"]
+    assert listed(plane_list=3, plane_list_order="fastest") == ["FAST", "MID", "LOW"]
+    assert listed(plane_list=0) == []
+    assert listed(plane_list=3, planes=False) == []
+
+
+def test_the_ship_list_lines_and_nameplates_follow_the_settings():
+    ships, known = {}, {}
+    sw.handle_message(position(209000001, 34.6, 33.3, "BIG TANKER"), ships, known)
+    sw.handle_message(static(209000001, 80), ships, known)
+    ship = ships[209000001]
+    assert len(sw.describe(209000001, ship, "tanker")) == 4
+    sw.use_settings(sw.clean_settings({"ship_list_details": False, "ship_list_ids": False}))
+    lines = sw.describe(209000001, ship, "tanker")
+    assert len(lines) == 2 and lines[1].startswith("Destination")
+    assert sw.ship_label(ship) == "TEST SHIP"  # the name from its static report
+    sw.use_settings(sw.clean_settings({"ship_label_speed": True}))
+    assert sw.ship_label(ship).startswith("TEST SHIP  ") and sw.ship_label(ship).endswith(" kn")
+
+
+@pytest.mark.parametrize("settings", [
+    {"planes_first": True, "plane_colour_by": "type", "plane_list": 8, "biggest_list": 8},
+    {"ships": False, "plane_colour_by": "speed", "ship_photos": False},
+    {"planes": False, "ship_label_name": False, "ship_label_flag": False},
+    {"plane_icons_by_type": False, "plane_route_flags": "off", "plane_size": 250}])
+def test_every_mix_of_choices_draws(settings):
+    sw.use_settings(sw.clean_settings(dict({"latitude": 34.7, "longitude": 33.5, "api_key": "x"},
+                                           **settings)))
+    view = sw.View(sw.area_around(34.7, 33.5, 40), 1280, 720)
+    ships, known = {}, {}
+    for number, kind in enumerate((80, 70, 60, 30)):
+        mmsi = 209000001 + number
+        sw.handle_message(position(mmsi, 34.6 + number / 20, 33.3 + number / 10, f"SHIP {number}"),
+                          ships, known)
+        sw.handle_message(static(mmsi, kind), ships, known)
+    planes = [{"call": f"T{number}", "type": code, "kind": kind, "alt": 3000 * number,
+               "speed": 80 * number, "lat": 34.5 + number / 30, "lon": 33.2 + number / 15,
+               "track": 40 * number} for number, (code, kind) in enumerate(
+                   (("B738", "airliner"), ("C68A", "bizjet"), ("AT76", "turboprop"),
+                    ("C172", "prop"), ("R44", "helicopter"), ("F16", "fighter"), ("", "glider")))]
+    image = sw.draw_wallpaper(Image.new("RGB", (1280, 720), sw.NAVY), view, ships, "", planes, [])
+    assert image.size == (1280, 720)
+    assert len(image.getcolors(maxcolors=1 << 24)) > 5

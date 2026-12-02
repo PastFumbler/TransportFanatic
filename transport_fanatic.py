@@ -90,6 +90,17 @@ DEFAULTS = {
     "ship_photos": True,         # look up a photo for each listed ship
     "use_vesselfinder": False,   # if Wikimedia Commons has no photo, try vesselfinder.com
                                  # (those photos are copyrighted: private desktops only)
+    "ships": True,               # False = no ships at all, even with a key
+    # What a ship's nameplate on the map shows.
+    "ship_label_name": True,
+    "ship_label_flag": True,
+    "ship_label_speed": False,
+    "ship_label_destination": False,
+    # The detail lines under each ship in the list.
+    "ship_list_details": True,      # country, kind and size
+    "ship_list_status": True,       # under way / at anchor, speed and heading
+    "ship_list_destination": True,  # where it is going and when
+    "ship_list_ids": True,          # IMO number and call sign
     # Planes.
     "planes": True,
     "plane_update_seconds": 15 if IS_MAC else 2,              # how often planes move, on mains
@@ -97,6 +108,24 @@ DEFAULTS = {
     "plane_fetch_seconds": 15,   # how often real positions are fetched; in between,
                                  # each plane is moved along its own course and speed
     "plane_opacity": 0.6,        # 1.0 = solid, lower = more see-through
+    "plane_size": 100,           # size of the plane icons, in percent of normal
+    "planes_first": False,       # planes drawn on top of the ships, and listed above them
+    "plane_icons_by_type": True, # airliner, business jet, turboprop, light plane, helicopter...
+    "plane_colour_by": "altitude",  # "altitude", "speed", "type" or "single" (one colour)
+    # What a plane's label on the map shows.
+    "plane_label_callsign": True,   # flight number, or the tail number of a private plane
+    "plane_label_type": True,       # type code, e.g. C172 or B738
+    "plane_label_registration": False,
+    "plane_label_altitude": False,
+    "plane_label_speed": False,
+    "plane_route_flags": "all",     # flags of where it flies from and to: "all",
+                                    # "international" (only when the countries differ) or "off"
+    # The list of planes, bottom right beside the ships (0 = no list).
+    "plane_list": 3,
+    "plane_list_order": "nearest",  # "nearest" the middle of the map, "lowest", "highest", "fastest"
+    "plane_list_aircraft": True,    # aircraft type and registration
+    "plane_list_flight": True,      # height, speed and heading
+    "plane_list_route": True,       # the airports it flies from and to
     # The map.
     "map_style": "topo",         # "topo" = terrain map, "dark" = plain dark navy map
     "map_brightness": 1.0,       # e.g. 0.7 dims the map so it is calmer behind icons
@@ -111,6 +140,8 @@ DEFAULTS = {
     "screen_size": "auto",       # or e.g. "2560x1440"
     "screen_inches": 0.0,        # the screen's diagonal, e.g. 27; text and markers are then
                                  # drawn the same real size on any screen (0 = not given)
+    "tidy_mac_wallpaper_cache": True,  # macOS keeps a full-size copy of every wallpaper
+                                       # ever shown; remove the old copies (macOS only)
 }
 LIMITS = {"radius_km": (1, 500), "ship_update_seconds": (5, 3600),
           "plane_update_seconds": (1, 3600), "plane_update_seconds_on_battery": (1, 3600),
@@ -118,10 +149,13 @@ LIMITS = {"radius_km": (1, 500), "ship_update_seconds": (5, 3600),
           "map_brightness": (0.2, 1.5), "forget_after_minutes": (1, 240),
           "trail_points": (0, 500), "biggest_list": (0, 8),
           "biggest_list_size": (50, 200), "ships_when_busy": (0, 500),
-          "screen_inches": (0, 200)}
+          "screen_inches": (0, 200), "plane_size": (50, 250), "plane_list": (0, 8)}
 CHOICES = {"map_style": ("topo", "dark", "light", "street", "atlas", "satellite", "ocean",
                          "natgeo"), "chart_depth_style": ("blue", "rainbow"),
-           "charts": ("auto", "noaa", "emodnet", "gebco", "off")}
+           "charts": ("auto", "noaa", "emodnet", "gebco", "off"),
+           "plane_colour_by": ("altitude", "speed", "type", "single"),
+           "plane_route_flags": ("all", "international", "off"),
+           "plane_list_order": ("nearest", "lowest", "highest", "fastest")}
 
 CFG = dict(DEFAULTS)  # the settings in use; replaced by use_settings()
 
@@ -574,6 +608,121 @@ def set_wallpaper(path):
     return ""
 
 
+# macOS (Sonoma and later) keeps its own full-size copy of every picture that has
+# ever been the wallpaper, and does not clear them out: with the picture changing
+# every few seconds that grows by tens of gigabytes a day until the disk is full.
+# Apple's wallpaper service keeps them in one of these places, depending on the
+# macOS version; only its folder of copies of still pictures is touched.
+MAC_WALLPAPER_COPIES = "extension-com.apple.wallpaper.extension.image"
+MAC_TIDY_EVERY = 60        # seconds between clean-ups
+MAC_KEEP_SECONDS = 300     # copies newer than this are left alone ...
+MAC_KEEP_NEWEST = 4        # ... and so are the newest few, whatever their age
+_mac_tidy = {"next": 0.0, "folders": None, "refused": set(), "freed": 0, "told": 0.0}
+
+
+def mac_wallpaper_copy_folders():
+    """The folders where macOS keeps its copies of wallpaper pictures."""
+    places = [Path.home() / "Library" / "Containers" / "com.apple.wallpaper.agent" / "Data"
+              / "Library" / "Caches" / "com.apple.wallpaper.caches"]
+    try:
+        own = subprocess.run(["getconf", "DARWIN_USER_CACHE_DIR"], capture_output=True,
+                             text=True, timeout=10).stdout.strip()
+        if own:
+            places.append(Path(own) / "com.apple.wallpaper.caches")
+    except Exception:
+        pass
+    return [place / MAC_WALLPAPER_COPIES for place in places]
+
+
+def tidy_mac_wallpaper_copies(force=False):
+    """Delete macOS's old copies of earlier wallpapers. Returns the bytes freed.
+
+    Only files are removed, only in the wallpaper service's folder of copies of
+    still pictures, and never the newest few or any from the last five minutes,
+    so the picture on screen keeps its copy. macOS makes a new copy whenever it
+    needs one. Runs at most once a minute unless forced."""
+    if not (IS_MAC and CFG["tidy_mac_wallpaper_cache"]):
+        return 0
+    now = time.time()
+    if not force and now < _mac_tidy["next"]:
+        return 0
+    _mac_tidy["next"] = now + MAC_TIDY_EVERY
+    if _mac_tidy["folders"] is None:
+        _mac_tidy["folders"] = mac_wallpaper_copy_folders()
+    freed = 0
+    for folder in _mac_tidy["folders"]:
+        if folder in _mac_tidy["refused"]:
+            continue
+        try:
+            if not folder.is_dir():
+                continue
+            copies = []
+            for path in folder.rglob("*"):
+                try:
+                    if path.is_file() and not path.is_symlink():
+                        info = path.stat()
+                        copies.append((info.st_mtime, info.st_size, path))
+                except OSError:
+                    continue
+        except PermissionError as error:
+            _mac_tidy["refused"].add(folder)  # macOS said no: do not keep asking
+            log(f"not allowed to tidy macOS's wallpaper copies in {folder}: {error!r}")
+            continue
+        except OSError:
+            continue
+        copies.sort(reverse=True)  # newest first
+        for when, size, path in copies[MAC_KEEP_NEWEST:]:
+            if now - when < MAC_KEEP_SECONDS:
+                continue
+            try:
+                path.unlink()
+                freed += size
+            except OSError:
+                pass
+    if freed:
+        _mac_tidy["freed"] += freed
+        if now - _mac_tidy["told"] > 3600:  # a line in the log at most once an hour
+            _mac_tidy["told"] = now
+            log(f"removed macOS's old wallpaper copies: {_mac_tidy['freed'] / 1e9:.1f} GB "
+                "freed so far")
+    return freed
+
+
+MAP_FILES_KEPT = 8  # saved maps (and charts) of places shown before, newest kept
+
+
+def tidy_saved_maps(keep=MAP_FILES_KEPT):
+    """Keep the saved maps of the last few places and map styles, delete older ones.
+    Each is several megabytes; a map used again is simply downloaded again."""
+    for old in DATA_DIR.glob("chart_*.png"):  # the name an earlier version used
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    for pattern in ("basemap_*.png", "chart2_*.png"):
+        saved = []
+        for path in DATA_DIR.glob(pattern):
+            try:
+                saved.append((path.stat().st_mtime, path))
+            except OSError:
+                continue
+        saved.sort(reverse=True)
+        for _, path in saved[keep:]:
+            for item in (path, path.with_suffix(".json")):
+                try:
+                    item.unlink()
+                except OSError:
+                    pass
+
+
+def mark_used(path):
+    """Note that a saved map was used just now, so it is among the last to go."""
+    try:
+        os.utime(path)
+    except OSError:
+        pass
+
+
 _power = [0.0, False]  # when last checked, and the answer
 
 
@@ -967,7 +1116,9 @@ def build_land_map(view):
     cache = DATA_DIR / f"basemap_{style}_{view_tag(view)}.png"
     if cache.exists():
         try:
-            return Image.open(cache).convert("RGB")
+            land = Image.open(cache).convert("RGB")
+            mark_used(cache)
+            return land
         except Exception:
             pass  # cut short while being written: download it again
     crop = tile_mosaic(view, MAPS[style]["url"])
@@ -1071,8 +1222,10 @@ def build_basemap(view):
     cache, note = DATA_DIR / f"{name}.png", DATA_DIR / f"{name}.json"
     if cache.exists() and note.exists():
         try:
-            return (Image.open(cache).convert("RGB"),
-                    credits + json.loads(note.read_text("utf-8")), True)
+            found = (Image.open(cache).convert("RGB"),
+                     credits + json.loads(note.read_text("utf-8")), True)
+            mark_used(cache)
+            return found
         except Exception:
             pass  # damaged files: build it again
 
@@ -1139,12 +1292,158 @@ def flag_image(country, height):
 # ------------------------------------------------------------------ planes
 
 # flight number -> {"from": origin country code or "", "to": destination country code
-# or "", "at": when looked up}
+# or "", "from_city", "from_code", "to_city", "to_code", "airline", "at": when looked up}
 ROUTES = {}
-PLANE_SHAPE = ((0, -1.0), (0.17, -0.4), (1.0, 0.25), (1.0, 0.45), (0.17, 0.2), (0.13, 0.7),
-               (0.45, 0.95), (0.45, 1.08), (0, 0.92), (-0.45, 1.08), (-0.45, 0.95),
-               (-0.13, 0.7), (-0.17, 0.2), (-1.0, 0.45), (-1.0, 0.25), (-0.17, -0.4))
-PLANE_COLOUR = (255, 205, 60)
+PLANE_COLOUR = (255, 205, 60)  # the one colour, when planes are not coloured by anything
+NO_READING = (200, 206, 214)   # a plane that does not say its height or speed
+
+
+def _mirrored(half):
+    """A whole outline from its right half (nose first, tail last, on the centre line)."""
+    return tuple(half) + tuple((-x, y) for x, y in reversed(half) if x != 0)
+
+
+# Each kind of aircraft: its outline (nose up, about -1 to 1 across) as parts,
+# its size compared with an airliner, its colour when coloured by type, and its
+# name in the colour key. Parts are ("poly", points), ("line", points, width)
+# or ("ring", radius).
+PLANE_KINDS = {
+    "airliner": {"size": 1.0, "colour": (255, 205, 60), "label": "Airliner", "parts": (
+        ("poly", _mirrored(((0, -1.0), (0.17, -0.4), (1.0, 0.25), (1.0, 0.45), (0.17, 0.2),
+                            (0.13, 0.7), (0.45, 0.95), (0.45, 1.08), (0, 0.92)))),)},
+    "bizjet": {"size": 0.8, "colour": (255, 140, 200), "label": "Business jet", "parts": (
+        ("poly", _mirrored(((0, -1.0), (0.1, -0.6), (0.12, -0.05), (0.75, 0.3), (0.75, 0.42),
+                            (0.12, 0.28), (0.18, 0.55), (0.18, 0.72), (0.1, 0.72),
+                            (0.1, 0.82), (0.42, 0.95), (0.42, 1.05), (0, 0.98)))),)},
+    "turboprop": {"size": 0.9, "colour": (90, 220, 170), "label": "Turboprop", "parts": (
+        ("poly", _mirrored(((0, -1.0), (0.1, -0.88), (0.1, -0.22), (1.0, -0.15), (1.0, 0.04),
+                            (0.1, 0.08), (0.07, 0.72), (0.38, 0.8), (0.38, 0.93), (0, 0.9)))),
+        ("poly", ((0.3, -0.55), (0.43, -0.55), (0.43, 0.15), (0.3, 0.15))),
+        ("poly", ((-0.3, -0.55), (-0.43, -0.55), (-0.43, 0.15), (-0.3, 0.15))),
+        ("line", ((0.2, -0.6), (0.53, -0.6)), 0.09),
+        ("line", ((-0.2, -0.6), (-0.53, -0.6)), 0.09))},
+    "prop": {"size": 0.85, "colour": (120, 200, 255), "label": "Light plane", "parts": (
+        ("poly", _mirrored(((0, -0.85), (0.11, -0.8), (0.11, -0.4), (0.95, -0.35), (0.95, -0.12),
+                            (0.11, -0.1), (0.06, 0.68), (0.36, 0.74), (0.36, 0.88), (0, 0.86)))),
+        ("line", ((-0.32, -0.95), (0.32, -0.95)), 0.1))},
+    "helicopter": {"size": 0.85, "colour": (190, 150, 255), "label": "Helicopter", "parts": (
+        ("poly", _mirrored(((0, -0.55), (0.24, -0.42), (0.28, 0.02), (0.1, 0.3), (0.05, 0.95),
+                            (0.22, 0.98), (0.22, 1.1), (0, 1.1)))),
+        ("line", ((-0.72, -0.72), (0.72, 0.72)), 0.09),
+        ("line", ((-0.72, 0.72), (0.72, -0.72)), 0.09),
+        ("ring", 1.0))},
+    "fighter": {"size": 0.85, "colour": (255, 110, 90), "label": "Military jet", "parts": (
+        ("poly", _mirrored(((0, -1.1), (0.09, -0.6), (0.13, 0.05), (0.78, 0.55), (0.78, 0.7),
+                            (0.13, 0.62), (0.34, 0.95), (0.34, 1.05), (0, 0.92)))),)},
+    "glider": {"size": 0.85, "colour": (240, 240, 240), "label": "Glider", "parts": (
+        ("poly", _mirrored(((0, -0.7), (0.05, -0.55), (0.05, -0.26), (1.3, -0.2), (1.3, -0.11),
+                            (0.05, -0.08), (0.03, 0.72), (0.3, 0.76), (0.3, 0.86), (0, 0.84)))),)},
+}
+
+# Aircraft type codes (the ICAO designators the feeds send) that say more than the
+# broadcast size class: a twin turboprop and a business jet are both "small" there.
+HELICOPTER_TYPES = set(
+    "R22 R44 R66 EC20 EC25 EC30 EC35 EC45 EC55 EC75 AS32 AS35 AS50 AS55 AS65 B06 B06T B105 "
+    "B212 B222 B230 B407 B412 B427 B429 B430 B505 BK17 H47 H53 H60 H64 H500 MD52 MD60 A109 "
+    "A119 A129 A139 A149 A169 A189 AW09 S61 S76 S92 UH1 UH60 CH47 G2CA H269 EXPL NH90".split())
+TURBOPROP_TYPES = set(
+    "AT43 AT44 AT45 AT46 AT72 AT73 AT75 AT76 DH8A DH8B DH8C DH8D DHC6 DHC7 B190 B350 BE20 "
+    "BE30 BE9L BE9T BE10 C208 C212 C295 CN35 C30J C130 C160 E110 E120 F27 F50 JS31 JS32 JS41 "
+    "L410 PC12 PC6T PC7 PC9 PC21 P180 SF34 SW4 TBM7 TBM8 TBM9 M600 P46T KODI C425 C441 AN26 "
+    "AN24 AN12 SB20 D228 D328 AT8T AT6T AT5T AT3T T6 P3 E2 C27J A400 MU2 DHC2T DHC3T AN32 "
+    "Y12 L159 C2 BE99 PAY1 PAY2 PAY3 PAY4 SW3 E121 PA42 C406 C404T".split())
+BIZJET_TYPES = set(
+    "C25A C25B C25C C25M C500 C501 C510 C525 C526 C550 C551 C55B C560 C56X C650 C680 C68A C700 "
+    "C750 CL30 CL35 CL60 GLEX GL5T GL7T GL8T GLF2 GLF3 GLF4 GLF5 GLF6 G150 G200 G280 GALX LJ24 "
+    "LJ25 LJ31 LJ35 LJ40 LJ45 LJ55 LJ60 LJ70 LJ75 E50P E55P E545 E550 FA10 FA20 FA50 FA5X FA6X "
+    "FA7X FA8X F900 F2TH H25A H25B H25C PC24 HDJT SF50 BE40 PRM1 EA50 ASTR WW24 E35L".split())
+FIGHTER_TYPES = set(
+    "F5 F14 F15 F16 F18 F22 F35 FA18 F4 A10 T38 T45 HAWK EUFI TOR RFAL M2000 MG29 SU27 SU30 "
+    "L39 ALPJ HUNT F117 B1 B2 B52 AV8B JAGR GRIF".split())
+GLIDER_TYPES = set("GLID ASK21 ASW27 DG80 DUO LS4 LS8 ARCP".split())
+
+# Colours along a scale, low to high: (value, colour) stops.
+ALTITUDE_SCALE = ((0, (255, 120, 50)), (4000, (255, 190, 60)), (10000, (190, 225, 70)),
+                  (20000, (70, 210, 150)), (30000, (60, 170, 255)), (40000, (175, 120, 255)))
+SPEED_SCALE = ((0, (255, 120, 50)), (100, (255, 190, 60)), (200, (190, 225, 70)),
+               (300, (70, 210, 150)), (420, (60, 170, 255)), (520, (175, 120, 255)))
+
+
+def plane_kind(category, type_code, speed=0, altitude=None):
+    """What sort of aircraft it is, from the size class it broadcasts ("A1" light,
+    "A3" large, "A7" helicopter...) and its type code ("C172", "B738")."""
+    category, code = (category or "").upper(), (type_code or "").upper()
+    if category == "A7" or code in HELICOPTER_TYPES:
+        return "helicopter"
+    if category == "B1" or code in GLIDER_TYPES:
+        return "glider"
+    if category == "A6" or code in FIGHTER_TYPES:
+        return "fighter"
+    if code in BIZJET_TYPES:
+        return "bizjet"
+    if code in TURBOPROP_TYPES:
+        return "turboprop"
+    if category in ("A3", "A4", "A5"):
+        return "airliner"
+    if category in ("A1", "B2", "B4", "B6"):  # light plane, balloon, ultralight, drone
+        return "prop"
+    if category == "A2":  # small: a twin turboprop or a business jet
+        return "bizjet" if (speed or 0) > 300 else "turboprop"
+    # No size class at all: a slow plane low down is a light one.
+    if speed and speed < 180 and (altitude is None or altitude < 15000):
+        return "prop"
+    return "airliner"
+
+
+def along(scale, value):
+    """The colour at this value on a colour scale, blended between its stops."""
+    if value <= scale[0][0]:
+        return scale[0][1]
+    for (low, one), (high, two) in zip(scale, scale[1:]):
+        if value <= high:
+            share = (value - low) / (high - low)
+            return tuple(round(a + (b - a) * share) for a, b in zip(one, two))
+    return scale[-1][1]
+
+
+def plane_colour(plane):
+    by = CFG["plane_colour_by"]
+    if by == "altitude":
+        altitude = plane.get("alt")
+        return NO_READING if altitude is None else along(ALTITUDE_SCALE, altitude)
+    if by == "speed":
+        return along(SPEED_SCALE, plane["speed"]) if plane.get("speed") else NO_READING
+    if by == "type":
+        return PLANE_KINDS[plane_shape(plane)]["colour"]
+    return PLANE_COLOUR
+
+
+def plane_shape(plane):
+    """The kind whose outline is drawn: the plane's own, or the airliner for all."""
+    if not CFG["plane_icons_by_type"]:
+        return "airliner"
+    return plane.get("kind") if plane.get("kind") in PLANE_KINDS else "airliner"
+
+
+def draw_plane_icon(draw, kind, x, y, size, heading, fill, outline, line):
+    """One aircraft outline, centred on (x, y), nose along the heading."""
+    a = math.radians(heading or 0)
+    cos, sin = math.cos(a), math.sin(a)
+
+    def point(px, py):
+        return x + size * (px * cos - py * sin), y + size * (px * sin + py * cos)
+    for part in PLANE_KINDS[kind]["parts"]:
+        if part[0] == "poly":
+            draw.polygon([point(px, py) for px, py in part[1]], fill=fill, outline=outline)
+        elif part[0] == "line":
+            width = max(1, round(size * part[2]))
+            ends = [point(px, py) for px, py in part[1]]
+            draw.line(ends, fill=outline, width=width + 2 * line)
+            draw.line(ends, fill=fill, width=width)
+        else:  # the rotor disc of a helicopter, a faint ring
+            r = size * part[1]
+            draw.ellipse([x - r, y - r, x + r, y + r], outline=fill[:3] + (fill[3] // 2,),
+                         width=max(1, line))
 
 
 def ask_plane_sources(lat, lon, nm):
@@ -1182,11 +1481,22 @@ def fetch_planes(view):
         if not (south <= craft["lat"] <= north and west <= craft["lon"] <= east):
             continue
         track = craft.get("track")
+        altitude = craft.get("alt_baro")
+        if not isinstance(altitude, (int, float)):
+            altitude = craft.get("alt_geom")
+        altitude = round(altitude) if isinstance(altitude, (int, float)) else None
+        code = (craft.get("t") or "").strip().upper()
+        speed = craft.get("gs") or 0
         planes.append({"call": (craft.get("flight") or "").strip().upper(),
-                       "type": (craft.get("t") or "").strip().upper(),
+                       "type": code,
+                       "reg": (craft.get("r") or "").strip().upper(),
+                       "desc": (craft.get("desc") or "").strip(),
+                       "hex": (craft.get("hex") or "").strip().lstrip("~").upper(),
+                       "kind": plane_kind(craft.get("category"), code, speed, altitude),
+                       "alt": altitude,
                        "lat": craft["lat"], "lon": craft["lon"],
                        "track": track if track is not None else craft.get("true_heading"),
-                       "speed": craft.get("gs") or 0})
+                       "speed": speed})
     return planes
 
 
@@ -1200,45 +1510,103 @@ def moved(plane, seconds):
                 lon=plane["lon"] + miles * math.sin(a) / (60 * math.cos(math.radians(plane["lat"]))))
 
 
-def lookup_route(call):
-    """(origin country code, destination country code) for a flight number; each is
-    "" if it is not known."""
+def route_details(call):
+    """Where a flight number usually flies from and to: {"from", "to"} (country
+    codes, "" if not known), the airports' towns and codes, and the airline."""
     try:
         reply = json.loads(download(ROUTE_URL.format(call=urllib.parse.quote(call)), timeout=10))
     except urllib.error.HTTPError as error:
         if error.code in (400, 404):  # unknown flight number
-            return "", ""
-        raise
+            reply = {}
+        else:
+            raise
     route = reply.get("response")
     route = (route.get("flightroute") if isinstance(route, dict) else None) or {}
-    return tuple(((route.get(end) or {}).get("country_iso_name") or "").lower()
-                 for end in ("origin", "destination"))
+    found = {}
+    for end, key in (("origin", "from"), ("destination", "to")):
+        airport = route.get(end) or {}
+        found[key] = (airport.get("country_iso_name") or "").lower()
+        found[key + "_city"] = airport.get("municipality") or airport.get("name") or ""
+        found[key + "_code"] = airport.get("iata_code") or airport.get("icao_code") or ""
+    found["airline"] = (route.get("airline") or {}).get("name") or ""
+    return found
 
 
-def draw_planes(layer, view, planes, scale):
-    """Draw see-through aircraft, each with its type and where it is flying from
-    and to: the flag of the country it left, an arrow, the flag of the country it
-    is bound for."""
+def lookup_route(call):
+    """(origin country code, destination country code) for a flight number; each is
+    "" if it is not known."""
+    found = route_details(call)
+    return found["from"], found["to"]
+
+
+def thousands(number):
+    return f"{round(number):,}"
+
+
+def plane_name(plane):
+    """What a plane is called: its call sign, else its registration, else its address."""
+    return plane.get("call") or plane.get("reg") or (f"ICAO {plane['hex']}" if plane.get("hex") else "")
+
+
+def route_flags_wanted(route):
+    """Whether this flight's from and to flags go on its label, as the settings say."""
+    wanted = CFG["plane_route_flags"]
+    if wanted == "off":
+        return False
+    if wanted == "international":
+        return bool(route.get("from") and route.get("to") and route["from"] != route["to"])
+    return True
+
+
+def plane_label(plane):
+    """The words on a plane's label on the map, as chosen in the settings."""
+    words = []
+    if CFG["plane_label_callsign"] and plane.get("call"):
+        words.append(plane["call"])
+    if CFG["plane_label_type"] and plane.get("type"):
+        words.append(plane["type"])
+    if (CFG["plane_label_registration"] and plane.get("reg")
+            and not (CFG["plane_label_callsign"] and plane["reg"] == plane.get("call"))):
+        words.append(plane["reg"])  # a private plane's call sign is often its registration
+    if CFG["plane_label_altitude"] and plane.get("alt") is not None:
+        words.append(f"{thousands(plane['alt'])} ft")
+    if CFG["plane_label_speed"] and plane.get("speed"):
+        words.append(f"{round(plane['speed'])} kt")
+    return "  ".join(words)
+
+
+def draw_planes(layer, view, planes, scale, avoid=()):
+    """Draw see-through aircraft, each in the shape of its kind and the colour of
+    its height (or speed), with a label: whatever the settings ask for, and where
+    it is flying from and to: the flag of the country it left, an arrow, the flag
+    of the country it is bound for. Labels keep off the boxes in `avoid` (the
+    footer and the list) and off each other. Returns where the labels went."""
     draw = ImageDraw.Draw(layer)
     alpha = max(30, min(255, round(255 * CFG["plane_opacity"])))
     font = load_font(round(12 * scale), bold=True)
-    size = 11 * scale
     pad = round(4 * scale)
     flag_h = round(10 * scale)
+    line = max(1, round(scale))
+    labelled = []  # where labels have gone, so no two are laid over each other
+    blocked = list(avoid)
+    # The planes in the list, then the lowest, choose their label spots first.
+    listed = {id(plane) for plane in planes_to_list(view, planes)}
+    planes = sorted(planes, key=lambda p: (id(p) not in listed, p.get("alt") or 0))
     for plane in planes:
         x, y = view.to_pixel(plane["lat"], plane["lon"])
         if not (0 <= x <= view.width and 0 <= y <= view.height):
             continue
-        a = math.radians(plane["track"] or 0)
-        cos, sin = math.cos(a), math.sin(a)
-        shape = [(x + size * (px * cos - py * sin), y + size * (px * sin + py * cos))
-                 for px, py in PLANE_SHAPE]
-        draw.polygon(shape, fill=PLANE_COLOUR + (alpha,), outline=OUTLINE + (alpha,))
+        kind = plane_shape(plane)
+        size = 11 * scale * CFG["plane_size"] / 100 * PLANE_KINDS[kind]["size"]
+        draw_plane_icon(draw, kind, x, y, size, plane.get("track"), plane_colour(plane) + (alpha,),
+                        OUTLINE + (alpha,), line)
 
-        route = ROUTES.get(plane["call"], {})
-        origin = flag_image(route.get("from"), flag_h)
-        flag = flag_image(route.get("to"), flag_h)
-        text = plane["type"]
+        route = ROUTES.get(plane.get("call"), {})
+        origin = flag = None
+        if route_flags_wanted(route):
+            origin = flag_image(route.get("from"), flag_h)
+            flag = flag_image(route.get("to"), flag_h)
+        text = plane_label(plane)
         if not text and not flag and not origin:
             continue
         text_w = round(draw.textlength(text, font=font)) if text else 0
@@ -1247,9 +1615,18 @@ def draw_planes(layer, view, planes, scale):
                    + (pad + flag.width if flag else 0))
         w = pad + text_w + (pad if text and flags_w else 0) + flags_w + pad
         h = round(12 * scale) + pad * 2
-        left, top = round(x + size + pad), round(y - h / 2)
-        if left + w > view.width:
-            left = round(x - size - pad - w)
+        reach = max(size, 6 * scale)
+        # Right of the plane, else left of it; where both would cover another
+        # plane's label (a busy airfield), this plane goes without one.
+        top = round(y - h / 2)
+        for left in (round(x + reach + pad), round(x - reach - pad - w)):
+            box = (left, top, left + w, top + h)
+            if (box[2] <= view.width and box[0] >= 0 and not overlaps(box, labelled)
+                    and not overlaps(box, blocked)):
+                break
+        else:
+            continue
+        labelled.append(box)
         draw.rounded_rectangle((left, top, left + w, top + h), radius=pad,
                                fill=PLATE_FILL[:3] + (round(alpha * 0.8),))
         if text:
@@ -1273,6 +1650,65 @@ def draw_planes(layer, view, planes, scale):
                 faded.putalpha(faded.getchannel("A").point(lambda v: v * strength // 255))
                 layer.paste(faded, (at, top + (h - picture.height) // 2))
                 at += picture.width + pad
+    return labelled
+
+
+def planes_to_list(view, planes):
+    """The planes for the list bottom right, picked as the settings say."""
+    count = CFG["plane_list"]
+    if not count or not CFG["planes"]:
+        return []
+    middle = (view.width / 2, view.height / 2)
+    inside = []
+    for plane in planes:
+        x, y = view.to_pixel(plane["lat"], plane["lon"])
+        if 0 <= x <= view.width and 0 <= y <= view.height:
+            inside.append((math.hypot(x - middle[0], y - middle[1]), plane))
+    order = CFG["plane_list_order"]
+    if order == "lowest":
+        key = lambda item: (item[1].get("alt") is None, item[1].get("alt") or 0)
+    elif order == "highest":
+        key = lambda item: -(item[1].get("alt") or 0)
+    elif order == "fastest":
+        key = lambda item: -(item[1].get("speed") or 0)
+    else:
+        key = lambda item: item[0]
+    return [plane for _, plane in sorted(inside, key=key)[:count]]
+
+
+def describe_plane(plane):
+    """The detail lines under a plane's name in the list, as chosen in the settings."""
+    lines = []
+    if CFG["plane_list_aircraft"]:
+        what = plane.get("desc") or plane.get("type") or PLANE_KINDS[plane.get("kind") or "airliner"]["label"]
+        # "BOEING 757-200" reads better as "Boeing 757-200"; "ERJ" and "PA-28" stay
+        what = " ".join(word.capitalize() if word.isalpha() and word.isupper() and len(word) > 3
+                        else word for word in what.split())
+        if plane.get("reg") and plane["reg"] != plane_name(plane):
+            what += f" · {plane['reg']}"
+        lines.append(what)
+    if CFG["plane_list_flight"]:
+        bits = []
+        if plane.get("alt") is not None:
+            bits.append(f"{thousands(plane['alt'])} ft")
+        if plane.get("speed"):
+            bits.append(f"{round(plane['speed'])} knots")
+        if plane.get("track") is not None:
+            bits.append("heading " + COMPASS[round(plane["track"] / 45) % 8])
+        if bits:
+            lines.append(" · ".join(bits))
+    if CFG["plane_list_route"]:
+        route = ROUTES.get(plane.get("call")) or {}
+
+        def end(key):
+            city, code = route.get(key + "_city"), route.get(key + "_code")
+            if city:
+                return f"{city} ({code})" if code else city
+            return COUNTRY_NAMES.get(route.get(key) or "", "")
+        start, finish = end("from"), end("to")
+        if start or finish:
+            lines.append(f"From {start or '?'} to {finish or '?'}")
+    return lines
 
 
 # ------------------------------------------------------------------ photos
@@ -1688,16 +2124,51 @@ def ships_to_show(visible):
     return sorted(coloured, key=lambda v: -true_length(v[1]))[:limit]
 
 
+PLANE_LIST_TITLES = {"nearest": "Planes nearest the middle", "lowest": "Lowest planes in view",
+                     "highest": "Highest planes in view", "fastest": "Fastest planes in view"}
+
+
+def plane_key(planes):
+    """The plane part of the colour key at the bottom: (colour or scale, words)."""
+    if not CFG["planes"]:
+        return []
+    by = CFG["plane_colour_by"]
+    if by == "altitude":
+        return [(ALTITUDE_SCALE, f"planes by height, 0 to {thousands(ALTITUDE_SCALE[-1][0])} ft")]
+    if by == "speed":
+        return [(SPEED_SCALE, f"planes by speed, 0 to {SPEED_SCALE[-1][0]} knots")]
+    if by == "type":
+        seen = {plane_shape(plane) for plane in planes}
+        return [(kind["colour"], kind["label"]) for name, kind in PLANE_KINDS.items()
+                if name in seen]
+    return []
+
+
+def ship_label(ship):
+    """The words on a ship's nameplate on the map, as chosen in the settings."""
+    words = []
+    if CFG["ship_label_name"] and ship.get("name"):
+        words.append(ship["name"])
+    if CFG["ship_label_speed"] and ship.get("sog", 0) >= 0.5:
+        words.append(f"{ship['sog']:.1f} kn")
+    if CFG["ship_label_destination"]:
+        going = destination_name(ship.get("destination"))
+        if going:
+            words.append(f"to {going.split(',')[0]}")
+    return "  ".join(words)
+
+
 def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
                    photo_budget=None):
     image = basemap.convert("RGBA")
     overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
     scale = ui_scale(view)
-    if planes:  # planes go underneath the ships and their labels
-        plane_layer = Image.new("RGBA", image.size, (0, 0, 0, 0))
-        draw_planes(plane_layer, view, planes, scale)
-        image = Image.alpha_composite(image, plane_layer)
+    if not CFG["ships"]:
+        ships = {}
+    if not CFG["planes"]:
+        planes = ()
+    plane_layer = None  # drawn once the footer and the list are placed
     line = max(1, round(scale))
     font = load_font(round(14 * scale), bold=True)
     small = load_font(round(12 * scale))
@@ -1717,22 +2188,42 @@ def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
             draw.line(points, fill=CATEGORIES[category]["colour"] + (150,),
                       width=max(1, round(2 * scale)))
 
-    # The largest tankers, cargo and passenger ships in view: listed bottom right,
-    # and (if wanted) picked out on the map with a thin gold outline.
+    # Bottom right, a list: the largest tankers, cargo and passenger ships in view
+    # (picked out on the map with a thin gold outline, if wanted), and planes.
     pad = round(6 * scale)
     fx, fy = round(12 * scale), view.height - round(78 * scale)
     fh = round(12 * scale) + 2 * pad
     ps = scale * CFG["biggest_list_size"] / 100  # the list has a size of its own
     ppad = round(6 * ps)
-    row_h, thumb_w = round(114 * ps), round(150 * ps)
-    thumb_h = row_h - ppad * 2
+    step = round(20 * ps)
+    photos = CFG["ship_photos"]
+    ship_lines = 1 + sum(CFG[key] for key in ("ship_list_details", "ship_list_status",
+                                              "ship_list_destination", "ship_list_ids"))
+    plane_lines = 1 + sum(CFG[key] for key in ("plane_list_aircraft", "plane_list_flight",
+                                               "plane_list_route"))
+    ship_row_h = round(max(114 if photos else 0, 26 + 20 * (ship_lines - 1)) * ps)
+    plane_row_h = round(max(64, 26 + 20 * (plane_lines - 1)) * ps)
+    thumb_w = round(150 * ps)
     panel_w = round(560 * ps)
     title_h = round(28 * ps)
-    fits = max(0, (fy + fh - title_h - ppad - round(8 * scale)) // row_h)  # rows that fit
-    biggest = sorted((v for v in visible if v[4] and true_length(v[1])),
-                     key=lambda v: -true_length(v[1]))[:min(CFG["biggest_list"], fits)]
-    panel = (view.width - panel_w - fx, fy + fh - title_h - row_h * len(biggest) - ppad,
-             view.width - fx, fy + fh)
+    room_left = fy + fh - ppad - round(8 * scale)  # height the list may grow to
+    sections = []  # ("ships" or "planes", title, rows, row height)
+    wanted = [("ships", "Largest ships in view", ship_row_h,
+               sorted((v for v in visible if v[4] and true_length(v[1])),
+                      key=lambda v: -true_length(v[1]))[:CFG["biggest_list"]]),
+              ("planes", PLANE_LIST_TITLES[CFG["plane_list_order"]], plane_row_h,
+               planes_to_list(view, planes))]
+    if CFG["planes_first"]:
+        wanted.reverse()
+    for what, title, row_h, rows in wanted:
+        fits = max(0, (room_left - title_h) // row_h)
+        rows = rows[:fits]
+        if rows:
+            sections.append((what, title, rows, row_h))
+            room_left -= title_h + row_h * len(rows)
+    biggest = next((rows for what, _, rows, _ in sections if what == "ships"), [])
+    listed = sum(title_h + row_h * len(rows) for _, _, rows, row_h in sections)
+    panel = (view.width - panel_w - fx, fy + fh - listed - ppad, view.width - fx, fy + fh)
     golden = {v[0] for v in biggest} if CFG["highlight_biggest"] else set()
     rim = max(4, round(5 * scale))  # half of it shows outside the marker's own edge
 
@@ -1766,33 +2257,42 @@ def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
                          outline=OUTLINE + (255,), width=line)
         taken.append((x - r, y - r, x + r, y + r))
 
-    # The footer and the list of largest ships are drawn on a layer of their own,
-    # which goes on top at the end; whatever the map layer has underneath them
-    # (trails, markers, the lines joining names to ships) is wiped, so nothing
-    # runs across them.
+    # The footer and the list are drawn on a layer of their own, which goes on
+    # top at the end; whatever the map layer has underneath them (trails,
+    # markers, the lines joining names to ships) is wiped, so nothing runs
+    # across them.
     map_layer, map_draw, covers = overlay, draw, []
     overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
 
     # Footer with the colour key, in its own dark strip.
     key_size = round(10 * scale)
-    parts = [(None, (f"{in_view} ships" if len(visible) == in_view else
-                     f"the {len(visible)} largest of {in_view} ships")
-                    + (f"  ·  {len(planes)} planes" if CFG["planes"] else "")
-                    + f"  ·  {time.strftime('%H:%M')}"
-                    + (f"  ·  {status}" if status else ""))]
-    parts += [(c["colour"], c["label"]) for c in CATEGORIES.values()]
+    counts = []
+    if CFG["ships"]:
+        counts.append(f"{in_view} ships" if len(visible) == in_view else
+                      f"the {len(visible)} largest of {in_view} ships")
+    if CFG["planes"]:
+        counts.append(f"{len(planes)} planes")
+    parts = [(None, "  ·  ".join(counts + [time.strftime("%H:%M")] + ([status] if status else [])))]
+    plane_parts = plane_key(planes)
+    ship_parts = [(c["colour"], c["label"]) for c in CATEGORIES.values()] if CFG["ships"] else []
+    parts += plane_parts + ship_parts if CFG["planes_first"] else ship_parts + plane_parts
     credits = list(map_credits)  # the map and whichever chart sources were used
-    if CFG["api_key"]:
+    if CFG["api_key"] and CFG["ships"]:
         credits.append("ships: aisstream.io")
     if CFG["planes"]:
         credits.append(f"planes: {PLANE_SOURCES[PLANE_SOURCE[0]][0]}, adsbdb.com")
-    if CFG["ship_photos"] and CFG["biggest_list"]:
+    if CFG["ship_photos"] and biggest:
         credits.append("photos: Wikimedia Commons"
                        + (", VesselFinder" if CFG["use_vesselfinder"] else ""))
-    room = view.width - fx * 3 - (panel_w if biggest else 0)
-    widths = [draw.textlength(text, font=small) + (key_size + pad if colour else 0)
-              for colour, text in parts]
+    room = view.width - fx * 3 - (panel_w if sections else 0)
+
+    def key_width(colour):
+        if colour is None:
+            return 0
+        return (key_size * 5 if isinstance(colour[0], tuple) else key_size) + pad
+
+    widths = [draw.textlength(text, font=small) + key_width(colour) for colour, text in parts]
     used = sum(widths) + pad * 3 * (len(parts) + 1)
     rows = [[]]  # credits that do not fit beside the key wrap onto lines above it
     for credit in credits:
@@ -1815,53 +2315,42 @@ def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
     covers.append(footer)
     cx = fx + pad * 2
     for (colour, text), width in zip(parts, widths):
-        if colour:
-            top = fy + (fh - key_size) // 2
-            draw.rectangle([cx, top, cx + key_size, top + key_size], fill=colour + (255,))
-            draw.text((cx + key_size + pad, fy + fh / 2), text, font=small,
-                      fill=PLATE_TEXT + (255,), anchor="lm")
-        else:
+        if colour is None:
             draw.text((cx, fy + fh / 2), text, font=small, fill=PLATE_TEXT + (210,), anchor="lm")
+        else:
+            top = fy + (fh - key_size) // 2
+            if isinstance(colour[0], tuple):  # a colour scale: a little strip, low to high
+                strip = key_size * 5
+                low, high = colour[0][0], colour[-1][0]
+                for dx in range(strip):
+                    shade = along(colour, low + (high - low) * dx / max(1, strip - 1))
+                    draw.line([(cx + dx, top), (cx + dx, top + key_size)], fill=shade + (255,))
+            else:
+                draw.rectangle([cx, top, cx + key_size, top + key_size], fill=colour + (255,))
+            draw.text((cx + key_width(colour), fy + fh / 2), text, font=small,
+                      fill=PLATE_TEXT + (255,), anchor="lm")
         cx += width + pad * 3
 
-    # Bottom right: the list of those largest ships, at its own size.
-    if biggest:
+    # Bottom right: the list of ships and planes, at its own size.
+    if sections:
         draw.rounded_rectangle(panel, radius=ppad, fill=PLATE_FILL)
         covers.append(panel)
         psmall = load_font(round(12 * ps))
-        draw.text((panel[0] + ppad * 2, panel[1] + title_h / 2 + ppad / 2),
-                  "Largest ships in view", font=psmall, fill=PLATE_TEXT + (210,), anchor="lm")
         big_font = load_font(round(16 * ps), bold=True)
         flag_big = round(13 * ps)
-        step = round(20 * ps)
 
         def fitted(text, use_font, room):
             while len(text) > 3 and draw.textlength(text, font=use_font) > room:
                 text = text[:-2].rstrip() + "…"
             return text
 
-        for row, (mmsi, ship, x, y, category) in enumerate(biggest):
-            top = panel[1] + title_h + ppad + row * row_h
-            left = panel[0] + ppad * 2
-            colour = CATEGORIES[category]["colour"]
-            draw.rectangle([left, top, left + round(4 * ps), top + thumb_h], fill=colour + (255,))
-            left += round(4 * ps) + ppad // 2
-            # On the live wallpaper (no budget) missing photos are searched for in
-            # the background, so the drawing never waits for a photo site.
-            photo = photo_for(ship, mmsi, thumb_w, thumb_h, photo_budget)
-            if photo:
-                overlay.paste(photo, (left, top))
-            else:
-                draw.rectangle([left, top, left + thumb_w, top + thumb_h], fill=(30, 42, 58, 255))
-                draw.text((left + thumb_w / 2, top + thumb_h / 2), "no photo", font=psmall,
-                          fill=(110, 124, 140, 255), anchor="mm")
-            tx = left + thumb_w + ppad * 2
+        def write_lines(tx, top, name, lines, flag=None):
+            """The name in bold, then the detail lines; the flag beside the first."""
             room = panel[2] - ppad * 2 - tx
             line_y = top + round(11 * ps)
-            draw.text((tx, line_y), fitted(ship.get("name") or f"MMSI {mmsi}", big_font, room),
-                      font=big_font, fill=PLATE_TEXT + (255,), anchor="lm")
-            flag = flag_for(mmsi, flag_big)  # sits beside the country name
-            for number, text in enumerate(describe(mmsi, ship, category)):
+            draw.text((tx, line_y), fitted(name, big_font, room), font=big_font,
+                      fill=PLATE_TEXT + (255,), anchor="lm")
+            for number, text in enumerate(lines):
                 line_y += step
                 shift = flag.width + ppad if flag and number == 0 else 0
                 if shift:
@@ -1870,25 +2359,85 @@ def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
                           fitted(text, psmall, room - shift), font=psmall,
                           fill=PLATE_TEXT + (195,), anchor="lm")
 
+        top = panel[1] + ppad
+        for what, title, rows, row_h in sections:
+            draw.text((panel[0] + ppad * 2, top + title_h / 2 - ppad / 2), title, font=psmall,
+                      fill=PLATE_TEXT + (210,), anchor="lm")
+            top += title_h
+            thumb_h = row_h - ppad * 2
+            for item in rows:
+                left = panel[0] + ppad * 2
+                if what == "ships":
+                    mmsi, ship, x, y, category = item
+                    colour = CATEGORIES[category]["colour"]
+                else:
+                    colour = plane_colour(item)
+                draw.rectangle([left, top, left + round(4 * ps), top + thumb_h],
+                               fill=colour + (255,))
+                left += round(4 * ps) + ppad // 2
+                if what == "ships":
+                    if photos:
+                        # On the live wallpaper (no budget) missing photos are searched for
+                        # in the background, so the drawing never waits for a photo site.
+                        photo = photo_for(ship, mmsi, thumb_w, thumb_h, photo_budget)
+                        if photo:
+                            overlay.paste(photo, (left, top))
+                        else:
+                            draw.rectangle([left, top, left + thumb_w, top + thumb_h],
+                                           fill=(30, 42, 58, 255))
+                            draw.text((left + thumb_w / 2, top + thumb_h / 2), "no photo",
+                                      font=psmall, fill=(110, 124, 140, 255), anchor="mm")
+                        left += thumb_w + ppad
+                    lines = describe(mmsi, ship, category)
+                    flag = flag_for(mmsi, flag_big) if CFG["ship_list_details"] else None
+                    write_lines(left + ppad, top, ship.get("name") or f"MMSI {mmsi}", lines, flag)
+                else:
+                    box = thumb_h  # a square with the plane drawn in it, nose along its course
+                    draw.rectangle([left, top, left + box, top + box], fill=(30, 42, 58, 255))
+                    kind = plane_shape(item)
+                    draw_plane_icon(draw, kind, left + box / 2, top + box / 2,
+                                    box * 0.36 * max(0.8, PLANE_KINDS[kind]["size"]),
+                                    item.get("track"), colour + (255,), OUTLINE + (255,),
+                                    max(1, round(ps)))
+                    name = plane_name(item) or "Unknown plane"
+                    airline = (ROUTES.get(item.get("call")) or {}).get("airline")
+                    if airline:
+                        name += f" · {airline}"
+                    write_lines(left + box + ppad * 2, top, name, describe_plane(item))
+                top += row_h
+
     # Back to the map layer for the nameplates. The footer and the list stay on
     # their own layer, which goes on top of everything at the end.
     front, overlay, draw = overlay, map_layer, map_draw
     taken += covers
 
-    # Nameplates: flag + name, edged in the ship's colour.
-    named = [v for v in visible if v[4] and v[1].get("name")]
+    # Planes go underneath the ships and their labels, unless put first; then
+    # the ships' nameplates keep clear of the planes' labels.
+    if planes:
+        plane_layer = Image.new("RGBA", image.size, (0, 0, 0, 0))
+        labels = draw_planes(plane_layer, view, planes, scale, avoid=covers)
+        if CFG["planes_first"]:
+            taken += labels
+
+    # Nameplates: flag + name (and whatever else is chosen), edged in the ship's colour.
+    named = []
+    for v in visible:
+        if v[4]:
+            words = ship_label(v[1])
+            flag = flag_for(v[0], round(12 * scale)) if CFG["ship_label_flag"] else None
+            if words or flag:
+                named.append((v, words, flag))
     # The golden ships get the first pick of the free spots, so that in a crowded
     # harbour the ones in the list are the ones that are sure to be named.
-    named.sort(key=lambda v: (v[0] not in golden, v[1]["sog"] < 0.5, v[1]["name"]))
-    flag_h = round(12 * scale)
+    named.sort(key=lambda n: (n[0][0] not in golden, n[0][1]["sog"] < 0.5,
+                              n[0][1].get("name") or ""))
     bar = round(4 * scale)
     gap = round(14 * scale)
     placed = []
-    for mmsi, ship, x, y, category in named:
+    for (mmsi, ship, x, y, category), words, flag in named:
         colour = CATEGORIES[category]["colour"] + (255,)
-        flag = flag_for(mmsi, flag_h)
-        text_w = round(draw.textlength(ship["name"], font=font))
-        flag_w = flag.width + pad if flag else 0
+        text_w = round(draw.textlength(words, font=font)) if words else 0
+        flag_w = flag.width + (pad if words else 0) if flag else 0
         w = bar + pad + flag_w + text_w + pad
         h = round(14 * scale) + 2 * pad
         spots = [(x + gap, y - h / 2), (x - gap - w, y - h / 2),
@@ -1909,16 +2458,16 @@ def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
             if overlaps(box, taken):
                 continue
             taken.append(box)
-            placed.append((box, x, y, colour, flag, flag_w, ship["name"], number >= 6,
+            placed.append((box, x, y, colour, flag, flag_w, words, number >= 6,
                            mmsi in golden))
             break  # no free spot (a very crowded anchorage): marker only
 
-    for box, x, y, colour, flag, flag_w, name, far, gold in placed:  # joining lines first
+    for box, x, y, colour, flag, flag_w, words, far, gold in placed:  # joining lines first
         if far:
             near = (min(max(x, box[0]), box[2]), min(max(y, box[1]), box[3]))
             draw.line([(x, y), near], fill=OUTLINE + (255,), width=line * 3)
             draw.line([(x, y), near], fill=colour, width=line)
-    for box, x, y, colour, flag, flag_w, name, far, gold in placed:
+    for box, x, y, colour, flag, flag_w, words, far, gold in placed:
         h = box[3] - box[1]
         draw.rounded_rectangle(box, radius=round(4 * scale), fill=PLATE_FILL,
                                outline=GOLD + (255,) if gold else colour,
@@ -1928,12 +2477,19 @@ def draw_wallpaper(basemap, view, ships, status="", planes=(), map_credits=(),
         if flag:
             overlay.paste(flag, (tx, box[1] + (h - flag.height) // 2))
             tx += flag_w
-        draw.text((tx, box[1] + h / 2), name, font=font,
-                  fill=PLATE_TEXT + (255,), anchor="lm")
+        if words:
+            draw.text((tx, box[1] + h / 2), words, font=font,
+                      fill=PLATE_TEXT + (255,), anchor="lm")
 
     for box in covers:  # nothing on the map layer may show through the footer or the list
         overlay.paste((0, 0, 0, 0), tuple(int(round(v)) for v in box))
+        if plane_layer is not None:
+            plane_layer.paste((0, 0, 0, 0), tuple(int(round(v)) for v in box))
+    if plane_layer is not None and not CFG["planes_first"]:
+        image = Image.alpha_composite(image, plane_layer)
     image = Image.alpha_composite(image, overlay)
+    if plane_layer is not None and CFG["planes_first"]:  # over the ships, under the list
+        image = Image.alpha_composite(image, plane_layer)
     return Image.alpha_composite(image, front).convert("RGB")
 
 
@@ -2003,7 +2559,10 @@ def describe(mmsi, ship, category):
         ident.append(f"IMO {ship['imo']}")
     if ship.get("callsign"):
         ident.append(f"call sign {ship['callsign']}")
-    return [size, doing, going] + ([" · ".join(ident)] if ident else [])
+    chosen = [(CFG["ship_list_details"], size), (CFG["ship_list_status"], doing),
+              (CFG["ship_list_destination"], going), (CFG["ship_list_ids"] and ident,
+                                                      " · ".join(ident))]
+    return [text for wanted, text in chosen if wanted]
 
 
 def render_and_set(basemap, view, ships, status, flip, planes=(), credits=()):
@@ -2021,6 +2580,7 @@ def render_and_set(basemap, view, ships, status, flip, planes=(), credits=()):
                 old.unlink()
             except OSError:
                 pass
+        tidy_mac_wallpaper_copies()  # macOS's own copy of each picture
 
 
 # --------------------------------------------------------------- the ships
@@ -2324,14 +2884,13 @@ async def route_loop(state):
             call = plane["call"]
             known = ROUTES.get(call)
             # found routes are kept a week, unknown ones are asked about again after a day;
-            # one kept by an earlier version, without the origin, is asked about again
-            fresh = (known and "from" in known
+            # one kept by an earlier version, without the airports, is asked about again
+            fresh = (known and "from_code" in known
                      and now - known["at"] < (7 if known["to"] else 1) * 86400)
             if not call or fresh or retry_after.get(call, 0) > now:
                 continue
             try:
-                origin, destination = await asyncio.to_thread(lookup_route, call)
-                ROUTES[call] = {"from": origin, "to": destination, "at": now}
+                ROUTES[call] = dict(await asyncio.to_thread(route_details, call), at=now)
                 unsaved += 1
             except Exception as error:
                 retry_after[call] = now + 600
@@ -2435,7 +2994,9 @@ def new_state(view):
 def feed_jobs(view, ships, known, state):
     """The background jobs that bring in ships, planes and port names."""
     jobs = [ports_loader(state)]
-    if CFG["api_key"]:
+    if not CFG["ships"]:
+        log("Ships are switched off in the settings.")
+    elif CFG["api_key"]:
         state["status"] = "connecting to ship feed"
         jobs.append(listen(view, ships, known, state))
     else:
@@ -2470,6 +3031,9 @@ async def wallpaper_session(stamp):
             old.unlink()
         except OSError:
             pass
+    tidy_saved_maps()
+    # Copies macOS kept from an earlier run, e.g. one stopped before it could tidy.
+    await asyncio.to_thread(tidy_mac_wallpaper_copies, True)
     # Map, ships and planes all start together and none waits for another: a new
     # place needs a minute for its map, and the ship feed can take as long to answer.
     jobs = [settings_watcher(stamp), redraw_loop(view, ships, known, state),
@@ -2600,20 +3164,41 @@ def settings_window(start_after=True):
     root = tk.Tk()
     root.title("TransportFanatic settings")
     root.resizable(False, False)
-    # Two columns side by side and a strip along the bottom, so that the window
-    # also fits on a small laptop screen.
+    # Two tabs: the place and the map, then ships and planes side by side, each
+    # with its own choices of what is shown on the map and in the list. Tabs and
+    # columns keep the window small enough for a laptop screen.
     page = ttk.Frame(root, padding=16)
     page.grid()
-    left, right, bottom = ttk.Frame(page), ttk.Frame(page), ttk.Frame(page)
+    tabs = ttk.Notebook(page)
+    tabs.grid(row=0, column=0, sticky="nsew")
+    place_tab, craft_tab = ttk.Frame(tabs, padding=12), ttk.Frame(tabs, padding=12)
+    tabs.add(place_tab, text="  Place and map  ")
+    tabs.add(craft_tab, text="  Ships and planes  ")
+    left, right = ttk.Frame(place_tab), ttk.Frame(place_tab)
     left.grid(row=0, column=0, sticky="nw")
     right.grid(row=0, column=1, sticky="nw", padx=(28, 0))
-    bottom.grid(row=1, column=0, columnspan=2, sticky="ew")
+    ship_side, plane_side = ttk.Frame(craft_tab), ttk.Frame(craft_tab)
+    ship_side.grid(row=0, column=0, sticky="nw")
+    ttk.Separator(craft_tab, orient="vertical").grid(row=0, column=1, sticky="ns", padx=18)
+    plane_side.grid(row=0, column=2, sticky="nw")
+    bottom = ttk.Frame(page)
+    bottom.grid(row=1, column=0, sticky="ew")
     col = [left]  # the part of the window being filled in
     values, found, saved, row = {}, [], [False], [0]
 
-    def heading(text):
-        ttk.Label(col[0], text=text, font=("", 10, "bold")).grid(
+    def heading(text, big=False):
+        ttk.Label(col[0], text=text, font=("", 12 if big else 10, "bold")).grid(
             row=row[0], column=0, columnspan=3, sticky="w", pady=(12 if row[0] else 0, 4))
+        row[0] += 1
+
+    def ticks(*pairs):
+        """Several tick boxes side by side on one line: (key, text) pairs."""
+        line = ttk.Frame(col[0])
+        line.grid(row=row[0], column=0, columnspan=3, sticky="w", pady=1)
+        for number, (key, text) in enumerate(pairs):
+            values[key] = tk.BooleanVar(value=settings[key])
+            ttk.Checkbutton(line, text=text, variable=values[key]).grid(
+                row=0, column=number, sticky="w", padx=(0, 14))
         row[0] += 1
 
     def label(text, note=""):
@@ -2638,7 +3223,7 @@ def settings_window(start_after=True):
     def choice(key, text, note=""):
         values[key] = tk.StringVar(value=settings[key])
         label(text, note)
-        ttk.Combobox(col[0], textvariable=values[key], values=CHOICES[key], width=10,
+        ttk.Combobox(col[0], textvariable=values[key], values=CHOICES[key], width=13,
                      state="readonly").grid(row=row[0], column=1, sticky="w", pady=2)
         row[0] += 1
 
@@ -2680,6 +3265,7 @@ def settings_window(start_after=True):
                    [values["latitude"].get(), values["longitude"].get()])
         if renamed or not has_place(new):
             if not typed:
+                tabs.select(place_tab)
                 messagebox.showinfo("TransportFanatic", "Type a place name and press Find.")
                 return
             if not find():
@@ -2728,25 +3314,7 @@ def settings_window(start_after=True):
     entry("longitude", "Longitude")
     entry("radius_km", "Radius (km)", note="how far the map reaches from that point")
 
-    heading("Ships")
-    entry("api_key", "AISStream key", width=44)
-    ttk.Label(col[0], text="Free at https://aisstream.io (sign in, then API keys). "
-              "Without a key the map and planes still work.", foreground="#666666").grid(
-        row=row[0], column=1, columnspan=2, sticky="w")
-    row[0] += 1
-    entry("ship_update_seconds", "Update every", note="seconds")
-    entry("biggest_list", "List the largest", note="ships, with photos (0 = no list)")
-    tick("highlight_biggest", "Gold outline on those ships on the map")
-    entry("biggest_list_size", "Size of the list", note="percent of normal (50 to 200)")
-    entry("ships_when_busy", "In busy places show", note="of the largest ships only (0 = show all)")
-
     col[0], row[0] = right, 0
-    heading("Planes")
-    tick("planes", "Show planes")
-    entry("plane_update_seconds", "Move every", note="seconds, when plugged in")
-    entry("plane_update_seconds_on_battery", "Move every", note="seconds, on battery")
-    entry("plane_fetch_seconds", "Fetch every", note="seconds: how often real positions are asked for")
-
     heading("Map and charts")
     choice("map_style", "Map style")
     choice("charts", "Nautical chart", note="auto picks the best chart for the place")
@@ -2759,11 +3327,62 @@ def settings_window(start_after=True):
     entry("screen_inches", "Diagonal (inches)",
           note="e.g. 27: text is then the same real size on any screen (0 = not given)")
 
+    entry("biggest_list_size", "Size of the list", note="percent of normal (50 to 200)")
+    if IS_MAC:
+        tick("tidy_mac_wallpaper_cache", "Remove the copies macOS keeps of old wallpapers")
+
     heading("Start-up")
     autostart = tk.BooleanVar(value=autostart_enabled())
     ttk.Checkbutton(col[0], text="Start with the computer", variable=autostart).grid(
         row=row[0], column=0, columnspan=3, sticky="w")
     row[0] += 1
+
+    # The second tab: ships on one side, planes on the other.
+    col[0], row[0] = ship_side, 0
+    heading("Ships", big=True)
+    tick("ships", "Show ships")
+    entry("api_key", "AISStream key", width=36)
+    ttk.Label(col[0], text="Free at https://aisstream.io (sign in, then API keys).\n"
+              "Without a key the map and planes still work.", foreground="#666666").grid(
+        row=row[0], column=1, columnspan=2, sticky="w")
+    row[0] += 1
+    entry("ship_update_seconds", "Update every", note="seconds")
+    entry("ships_when_busy", "In busy places show", note="largest only (0 = all)")
+    heading("On the map, each ship shows")
+    ticks(("ship_label_name", "Name"), ("ship_label_flag", "Flag"),
+          ("ship_label_speed", "Speed"), ("ship_label_destination", "Destination"))
+    heading("In the list, bottom right")
+    entry("biggest_list", "List the largest", note="ships (0 = no ship list)")
+    tick("highlight_biggest", "Gold outline on those ships on the map")
+    tick("ship_photos", "Photo of each ship")
+    ticks(("ship_list_details", "Country, kind, size"), ("ship_list_status", "Speed, heading"))
+    ticks(("ship_list_destination", "Destination"), ("ship_list_ids", "IMO and call sign"))
+
+    col[0], row[0] = plane_side, 0
+    heading("Planes", big=True)
+    tick("planes", "Show planes")
+    tick("planes_first", "Planes first: drawn over the ships, listed above them")
+    entry("plane_update_seconds", "Move every", note="seconds, when plugged in")
+    entry("plane_update_seconds_on_battery", "Move every", note="seconds, on battery")
+    entry("plane_fetch_seconds", "Fetch every", note="seconds (real positions)")
+    heading("Look")
+    tick("plane_icons_by_type", "Icon by type (airliner, business jet, turboprop, light plane, helicopter)")
+    choice("plane_colour_by", "Colour by", note="altitude, speed, type, or one colour")
+    entry("plane_size", "Icon size", note="percent (50 to 250)")
+    entry("plane_opacity", "Opacity", note="0.1 = faint, 1 = solid")
+    heading("On the map, each plane shows")
+    ticks(("plane_label_callsign", "Call sign"), ("plane_label_type", "Type"),
+          ("plane_label_registration", "Registration"))
+    ticks(("plane_label_altitude", "Altitude"), ("plane_label_speed", "Speed"))
+    choice("plane_route_flags", "From/to flags", note="international = only abroad")
+    heading("In the list, bottom right")
+    entry("plane_list", "List", note="planes (0 = no plane list)")
+    choice("plane_list_order", "Which", note="nearest the middle, lowest, highest, fastest")
+    ticks(("plane_list_aircraft", "Aircraft and registration"),
+          ("plane_list_flight", "Height, speed, heading"))
+    ticks(("plane_list_route", "Airports it flies from and to"),)
+    if has_place(settings):
+        tabs.select(craft_tab)
 
     col[0], row[0] = bottom, 0
     note = tk.StringVar(value="Running now." if is_running() else "Not running yet.")
